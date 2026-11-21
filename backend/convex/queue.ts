@@ -66,6 +66,10 @@ async function complete(ctx: MutationCtx, p: Doc<"notification_plans">) {
   )
     await ctx.db.patch(p._id, { status: "completed" });
 }
+async function dispatchTime(ctx: MutationCtx, l: Doc<"lessons">, time: number) {
+  return l.quickDemo ? time : deferQuiet(time, await policy(ctx));
+}
+
 async function materialize(
   ctx: MutationCtx,
   p: Doc<"notification_plans">,
@@ -73,9 +77,10 @@ async function materialize(
 ) {
   const current = await eligible(ctx, p, now);
   if (!current) return;
-  const available = deferQuiet(
+  const available = await dispatchTime(
+    ctx,
+    current.l,
     Math.max(current.l.start, now),
-    await policy(ctx),
   );
   if (available > now) {
     await ctx.db.patch(p._id, { available });
@@ -151,9 +156,10 @@ async function checkBox(ctx: MutationCtx, b: Doc<"outbox">, now: number) {
     await complete(ctx, p);
     return null;
   }
-  const allowed = deferQuiet(
+  const allowed = await dispatchTime(
+    ctx,
+    current.l,
     Math.max(now, current.l.start),
-    await policy(ctx),
   );
   if (allowed > now) {
     await ctx.db.patch(b._id, {
@@ -165,6 +171,43 @@ async function checkBox(ctx: MutationCtx, b: Doc<"outbox">, now: number) {
   }
   return { ...current, p, device };
 }
+async function dispatchEnabled(ctx: MutationCtx) {
+  return (
+    (await flag(ctx, "teacher_prompts")) &&
+    (process.env.APNS_DRY_RUN !== "false" ||
+      (await flag(ctx, "teacher_prompt_push")))
+  );
+}
+
+async function claimBox(ctx: MutationCtx, b: Doc<"outbox">, now: number) {
+  if (!(await checkBox(ctx, b, now))) return false;
+  const lease = crypto.randomUUID();
+  await ctx.db.patch(b._id, {
+    status: "claimed",
+    lease,
+    available: now + 2 * minute,
+  });
+  await ctx.scheduler.runAfter(0, internal.push.send, { id: b._id, lease });
+  return true;
+}
+
+// Target this stage even if the minute tick's bounded batch has a backlog.
+// Replaced, closed and rescheduled plans can safely receive stale wake-ups.
+export const dispatchPlan = internalMutation({
+  args: { plan: v.id("notification_plans") },
+  handler: async (ctx, { plan }): Promise<void> => {
+    const p = await ctx.db.get(plan),
+      now = Date.now();
+    if (!p || p.available > now || !(await dispatchEnabled(ctx))) return;
+    if (p.status === "pending") await materialize(ctx, p, now);
+    else if (p.status !== "active") return;
+    for (const b of await boxesFor(ctx, plan)) {
+      if (b.status === "pending" && b.available <= now)
+        await claimBox(ctx, b, now);
+    }
+  },
+});
+
 export const tick = internalMutation({
   args: {},
   handler: async (ctx) => {
@@ -190,12 +233,7 @@ export const tick = internalMutation({
         }
       }
     }
-    if (!(await flag(ctx, "teacher_prompts"))) return 0;
-    if (
-      process.env.APNS_DRY_RUN === "false" &&
-      !(await flag(ctx, "teacher_prompt_push"))
-    )
-      return 0;
+    if (!(await dispatchEnabled(ctx))) return 0;
     const due = await ctx.db
       .query("notification_plans")
       .withIndex("status_available", (q) =>
@@ -211,15 +249,7 @@ export const tick = internalMutation({
       .take(40);
     let claimed = 0;
     for (const b of pending) {
-      if (!(await checkBox(ctx, b, now))) continue;
-      const lease = crypto.randomUUID();
-      await ctx.db.patch(b._id, {
-        status: "claimed",
-        lease,
-        available: now + 2 * minute,
-      });
-      await ctx.scheduler.runAfter(0, internal.push.send, { id: b._id, lease });
-      claimed++;
+      if (await claimBox(ctx, b, now)) claimed++;
     }
     return claimed;
   },
@@ -231,11 +261,7 @@ export const prepare = internalMutation({
       b = await ctx.db.get(id);
     if (!b || b.lease !== lease || b.status !== "claimed" || b.available <= now)
       return null;
-    if (
-      !(await flag(ctx, "teacher_prompts")) ||
-      (process.env.APNS_DRY_RUN === "false" &&
-        !(await flag(ctx, "teacher_prompt_push")))
-    ) {
+    if (!(await dispatchEnabled(ctx))) {
       await ctx.db.patch(id, {
         status: "pending",
         lease: undefined,
@@ -322,9 +348,10 @@ export const finish = internalMutation({
       status: r.accepted ? "sent" : retry ? "pending" : "failed",
       deviceSeen: retry ? undefined : b.deviceSeen,
       available: retry
-        ? deferQuiet(
+        ? await dispatchTime(
+            ctx,
+            (await ctx.db.get(b.lesson))!,
             now + (b.attempts === 1 ? 1 : 5) * minute,
-            await policy(ctx),
           )
         : now,
     });

@@ -11,6 +11,7 @@
 import type * as auth from "../auth.js";
 import type * as calendar from "../calendar.js";
 import type * as crons from "../crons.js";
+import type * as demo from "../demo.js";
 import type * as devices from "../devices.js";
 import type * as http from "../http.js";
 import type * as lib_common from "../lib/common.js";
@@ -39,6 +40,7 @@ declare const fullApi: ApiFromModules<{
   auth: typeof auth;
   calendar: typeof calendar;
   crons: typeof crons;
+  demo: typeof demo;
   devices: typeof devices;
   http: typeof http;
   "lib/common": typeof lib_common;

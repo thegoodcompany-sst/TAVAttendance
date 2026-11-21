@@ -76,4 +76,5 @@ for (const name of [
   route(name, api.teacher[name], "mutation");
 for (const name of ["register_device", "unregister_device"] as const)
   route(name, api.devices[name], "mutation");
+route("start_quick_demo", api.demo.start_quick_demo, "mutation");
 export default http;

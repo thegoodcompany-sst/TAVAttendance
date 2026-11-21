@@ -9,7 +9,7 @@ it("exposes only the signed-in staff profile and rollout flags during opt-out", 
   const own = () => lead.client.query(api.teacher.my_profile, {});
   expect(await own()).toEqual({
     id: lead.uuid, display_name: "lead", role: "teacher", active: true,
-    teacher_prompts: true, teacher_prompt_push: false,
+    teacher_prompts: true, teacher_prompt_push: false, demo_enabled: true,
   });
   await t.mutation(internal.settings.setFlag, { key: "teacher_prompts", enabled: false });
   expect((await own()).teacher_prompts).toBe(false);

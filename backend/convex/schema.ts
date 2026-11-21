@@ -102,6 +102,7 @@ export default defineSchema({
     lead: staff,
     revision: number,
     planRevision: number,
+    quickDemo: v.optional(v.literal(true)),
     snoozes: number,
     snoozedUntil: time,
     overdue: number,

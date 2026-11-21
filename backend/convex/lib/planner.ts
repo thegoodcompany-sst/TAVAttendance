@@ -1,3 +1,4 @@
+import { internal } from "../_generated/api";
 import type { Doc, Id } from "../_generated/dataModel";
 import type { MutationCtx, QueryCtx } from "../_generated/server";
 import { dateSG, day, midnight, minute } from "./common";
@@ -90,7 +91,11 @@ export async function planLesson(ctx: MutationCtx, id: Id<"lessons">) {
   const config = await policy(ctx),
     existing = await plansFor(ctx, id);
   let prev = -Infinity;
-  for (const [i, kind] of stages.entries()) {
+  // A quick demo ends at +2 minutes and uses only the first two stages.
+  const offsets = l.quickDemo ? [-1, 0] : config.offsets;
+  const spacing = (l.quickDemo ? 1 : 5) * minute;
+  for (const [i, offset] of offsets.entries()) {
+    const kind = stages[i];
     const plan = existing.find((p) => p.kind === kind);
     if (
       plan &&
@@ -100,14 +105,12 @@ export async function planLesson(ctx: MutationCtx, id: Id<"lessons">) {
       prev = plan.due;
       continue;
     }
-    const due = deferQuiet(
-      Math.max(
-        l.end + config.offsets[i] * minute,
-        l.snoozedUntil ?? -Infinity,
-        prev + 5 * minute,
-      ),
-      config,
+    const earliest = Math.max(
+      l.end + offset * minute,
+      l.snoozedUntil ?? -Infinity,
+      prev + spacing,
     );
+    const due = l.quickDemo ? earliest : deferQuiet(earliest, config);
     prev = due;
     const fields = {
       recipient: l.lead,
@@ -116,16 +119,22 @@ export async function planLesson(ctx: MutationCtx, id: Id<"lessons">) {
       available: due,
       status: "pending" as const,
     };
+    let planId;
     if (plan) {
+      planId = plan._id;
       for (const box of await boxesFor(ctx, plan._id))
         await cancelBox(ctx, box, "replanned");
       await ctx.db.patch(plan._id, fields);
     } else
-      await ctx.db.insert("notification_plans", {
+      planId = await ctx.db.insert("notification_plans", {
         ...fields,
         lesson: id,
         demo: l.demo,
         kind,
+      });
+    if (l.quickDemo)
+      await ctx.scheduler.runAt(due, internal.queue.dispatchPlan, {
+        plan: planId,
       });
   }
   const overdue = prev + config.grace * minute;

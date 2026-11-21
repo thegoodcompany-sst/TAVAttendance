@@ -39,6 +39,14 @@ export const flag = async (ctx: QueryCtx, key: Doc<"feature_flags">["key"]) =>
       .withIndex("key", (q) => q.eq("key", key))
       .unique()
   )?.enabled === true;
+export const demoEnabled = async (ctx: QueryCtx) =>
+  (
+    await ctx.db
+      .query("runtime_settings")
+      .withIndex("key", (q) => q.eq("key", "default"))
+      .unique()
+  )?.demoEnabled === true;
+
 export async function profile(ctx: QueryCtx) {
   const user = await getAuthUserId(ctx);
   if (!user) fail("sessionExpired");

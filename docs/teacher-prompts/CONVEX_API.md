@@ -52,11 +52,11 @@ Send `Authorization: Bearer <access JWT>` and `Content-Type: application/json` t
 
 | Name | JSON arguments | JSON result |
 |---|---|---|
-| `my_profile` | `{}` | `{id,display_name,role,active,teacher_prompts,teacher_prompt_push}` |
+| `my_profile` | `{}` | `{id,display_name,role,active,teacher_prompts,teacher_prompt_push,demo_enabled}` |
 | `my_lessons_today` | `{}`, `{"p_date":null}` or `{"p_date":"2027-01-07"}` | `{server_now,date,lessons:[Summary],outstanding_count,backlog:[Summary]}` |
 | `lesson_for_prompt` | `{"p_lesson_id":"<lesson UUID>"}` | `{server_now,lesson:Summary,roster:[Student],feedback:{body,revision},submission:Submission|null}` |
 
-An authenticated staff member can read their own profile and both rollout flags during disablement or deactivation so their installation can be revoked. Lesson access still requires an active profile and the workflow flag.
+An authenticated staff member can read their own profile and the runtime demo boolean and both rollout flags during disablement or deactivation so their installation can be revoked. Lesson access still requires an active profile and the workflow flag.
 
 A `Summary` has the following wire shape. The values here illustrate a 19:00–21:00 class.
 
@@ -85,6 +85,22 @@ A `Summary` has the following wire shape. The values here illustrate a 19:00–2
 ```
 
 The six states are `scheduled`, `in_progress`, `awaiting_attendance`, `overdue`, `submitted` and `cancelled`. A `Student` has `{student_id,display_name,status,absence_informed,marked_at}`. An unmarked student has null in the last three fields. Feedback starts at `{"body":"","revision":"0"}`. A `Submission` has `{id,submitted_at,submitted_by,register_revision}`.
+
+### Quick demo
+
+Send `{}` to `POST /v2/start_quick_demo`, or POST this envelope to the cloud mutation endpoint.
+
+```json
+{"path":"demo:start_quick_demo","format":"json","args":{}}
+```
+
+The response contains the fresh lesson UUID and the two scheduled UTC instants. The site returns this object directly. The cloud API places it in `value`.
+
+```json
+{"lesson_id":"00000000-0000-4000-8000-000000000001","heads_up_at":"2027-01-07T15:31:00.000Z","attendance_at":"2027-01-07T15:32:00.000Z"}
+```
+
+The server derives the owner from the active staff session. Both `teacher_prompts` and `demo_enabled` must be true. A disabled gate returns `TP_DISABLED`, an inactive profile returns `TP_NOT_AVAILABLE`, and a repeat within 20 seconds returns `TP_TOO_EARLY`. Each accepted call replaces that caller’s previous quick demo. Refresh My lessons after success. Use the returned instants for the confirmation.
 
 ### Writes
 

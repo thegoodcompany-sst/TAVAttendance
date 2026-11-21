@@ -6,6 +6,7 @@ import {
   dateSG,
   day,
   digest,
+  demoEnabled,
   editError,
   fail,
   flag,
@@ -35,6 +36,7 @@ export const my_profile = query({
       display_name: p.name,
       role: p.role,
       active: p.active,
+      demo_enabled: await demoEnabled(ctx),
       teacher_prompts: await flag(ctx, "teacher_prompts"),
       teacher_prompt_push: await flag(ctx, "teacher_prompt_push"),
     };
