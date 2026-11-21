@@ -14,7 +14,16 @@ final class TeacherPromptScreenshotTests: XCTestCase {
         defer { app.terminate() }
         let lesson = app.buttons["teacher.lesson.40000000-0000-4000-8000-000000000001"]
         waitUntilReady(lesson)
+        let runDemo = app.buttons["teacher.runDemo"]
+        waitUntilReady(runDemo)
+        XCTAssertEqual(runDemo.label, "Run demo (pings in 1 and 2 min)")
         capture(app, "\(theme)-01-lessons")
+        runDemo.tap()
+        let started = app.staticTexts["teacher.demoStarted"]
+        waitUntilVisible(started)
+        XCTAssertTrue(started.label.contains(":06") && started.label.contains(":07"))
+        capture(app, "\(theme)-01b-demo-started")
+        waitUntilReady(lesson)
         lesson.tap()
         // First prove navigation resolved; scrolling cannot repair a failed route.
         waitUntilReady(app.buttons["teacher.back"])

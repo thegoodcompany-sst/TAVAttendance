@@ -30,6 +30,11 @@ final class DemoTeacherPromptService: TeacherPromptServing {
             can_edit: true, can_submit: false, can_snooze: true),
             roster: roster, feedback: TeacherLessonFeedback(body: "", revision: "0"))
     }
+    func startQuickDemo() async throws -> TeacherQuickDemo {
+        // Simulate the receipt relative to the fixture's fixed 21:05 Singapore clock.
+        TeacherQuickDemo(lesson_id: projection.lesson.id, heads_up_at: "2027-01-07T13:06:00Z",
+                         attendance_at: "2027-01-07T13:07:00Z")
+    }
     func lessons() async throws -> TeacherLessons {
         TeacherLessons(server_now: instant, date: "2027-01-07", lessons: [projection.lesson],
                        outstanding_count: projection.submission == nil ? 1 : 0, backlog: [])

@@ -1,19 +1,37 @@
+import { internal } from "../_generated/api";
 import type { Doc, Id } from "../_generated/dataModel";
 import type { MutationCtx, QueryCtx } from "../_generated/server";
 import { dateSG, day, midnight, minute } from "./common";
 
 export const stages = ["heads_up", "attendance", "follow_up", "final"] as const;
-export const defaults = { offsets: [-5, 0, 15, 60], grace: 15, maxSnoozes: 3 };
+export const defaults = {
+  offsets: [-5, 0, 15, 60],
+  grace: 15,
+  maxSnoozes: 3,
+  quietStart: 22 * 60,
+  quietEnd: 7 * 60,
+};
+export type Quiet = { quietStart?: number; quietEnd?: number };
 export const policy = async (ctx: QueryCtx) =>
   (await ctx.db
     .query("prompt_policy")
     .withIndex("key", (q) => q.eq("key", "default"))
     .unique()) ?? defaults;
-export function deferQuiet(ms: number) {
+// Quiet hours are minutes after Singapore midnight. Leftovers resume at 09:00,
+// or at the end of quiet hours if that is later. start === end disables them.
+export function deferQuiet(ms: number, q: Quiet = defaults) {
+  const qs = q.quietStart ?? defaults.quietStart,
+    qe = q.quietEnd ?? defaults.quietEnd;
+  if (qs === qe) return ms;
   const start = midnight(dateSG(ms)),
-    hours = (ms - start) / (60 * minute);
-  if (hours >= 22) return start + day + 9 * 60 * minute;
-  if (hours < 7) return start + 9 * 60 * minute;
+    mins = (ms - start) / minute,
+    resume = Math.max(9 * 60, qe) * minute;
+  if (qs > qe) {
+    if (mins >= qs) return start + day + resume;
+    if (mins < qe) return start + resume;
+    return ms;
+  }
+  if (mins >= qs && mins < qe) return start + resume;
   return ms;
 }
 export const plansFor = (ctx: QueryCtx, lesson: Id<"lessons">) =>
@@ -73,7 +91,11 @@ export async function planLesson(ctx: MutationCtx, id: Id<"lessons">) {
   const config = await policy(ctx),
     existing = await plansFor(ctx, id);
   let prev = -Infinity;
-  for (const [i, kind] of stages.entries()) {
+  // A quick demo ends at +2 minutes and uses only the first two stages.
+  const offsets = l.quickDemo ? [-1, 0] : config.offsets;
+  const spacing = (l.quickDemo ? 1 : 5) * minute;
+  for (const [i, offset] of offsets.entries()) {
+    const kind = stages[i];
     const plan = existing.find((p) => p.kind === kind);
     if (
       plan &&
@@ -83,13 +105,12 @@ export async function planLesson(ctx: MutationCtx, id: Id<"lessons">) {
       prev = plan.due;
       continue;
     }
-    const due = deferQuiet(
-      Math.max(
-        l.end + config.offsets[i] * minute,
-        l.snoozedUntil ?? -Infinity,
-        prev + 5 * minute,
-      ),
+    const earliest = Math.max(
+      l.end + offset * minute,
+      l.snoozedUntil ?? -Infinity,
+      prev + spacing,
     );
+    const due = l.quickDemo ? earliest : deferQuiet(earliest, config);
     prev = due;
     const fields = {
       recipient: l.lead,
@@ -98,16 +119,22 @@ export async function planLesson(ctx: MutationCtx, id: Id<"lessons">) {
       available: due,
       status: "pending" as const,
     };
+    let planId;
     if (plan) {
+      planId = plan._id;
       for (const box of await boxesFor(ctx, plan._id))
         await cancelBox(ctx, box, "replanned");
       await ctx.db.patch(plan._id, fields);
     } else
-      await ctx.db.insert("notification_plans", {
+      planId = await ctx.db.insert("notification_plans", {
         ...fields,
         lesson: id,
         demo: l.demo,
         kind,
+      });
+    if (l.quickDemo)
+      await ctx.scheduler.runAt(due, internal.queue.dispatchPlan, {
+        plan: planId,
       });
   }
   const overdue = prev + config.grace * minute;

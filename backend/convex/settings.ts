@@ -111,3 +111,38 @@ export const updatePolicy = internalMutation({
     }
   },
 });
+
+// Quiet hours in minutes after Singapore midnight (default 22:00-07:00).
+// Equal start and end disable them, e.g. for an evening test on dev.
+export const setQuietHours = internalMutation({
+  args: { quietStart: v.number(), quietEnd: v.number() },
+  handler: async (ctx, a) => {
+    const ok = (n: number) => Number.isInteger(n) && n >= 0 && n < 24 * 60;
+    if (!ok(a.quietStart) || !ok(a.quietEnd)) fail("TP_INVALID_INPUT");
+    const prior = await ctx.db
+      .query("prompt_policy")
+      .withIndex("key", (q) => q.eq("key", "default"))
+      .unique();
+    if (prior?.quietStart === a.quietStart && prior?.quietEnd === a.quietEnd)
+      return;
+    if (prior) await ctx.db.patch(prior._id, a);
+    else
+      await ctx.db.insert("prompt_policy", {
+        key: "default",
+        offsets: defaults.offsets,
+        grace: defaults.grace,
+        maxSnoozes: defaults.maxSnoozes,
+        ...a,
+      });
+    const open = await ctx.db
+      .query("lessons")
+      .withIndex("open", (q) =>
+        q.eq("cancelled", undefined).eq("submitted", undefined),
+      )
+      .collect();
+    for (const l of open) {
+      await ctx.db.patch(l._id, { planRevision: l.planRevision + 1 });
+      await planLesson(ctx, l._id);
+    }
+  },
+});

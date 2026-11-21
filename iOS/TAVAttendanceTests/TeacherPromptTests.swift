@@ -25,6 +25,21 @@ private final class PromptServiceSpy: TeacherPromptServing {
     var accountID: UUID { demo.accountID }
     var reads = 0
     var lists = 0
+    var demoStarts = 0
+    var demoStarted: XCTestExpectation?
+    var startFailure: TeacherPromptError?
+    var resumeStart: CheckedContinuation<Void, Never>?
+    func startQuickDemo() async throws -> TeacherQuickDemo {
+        demoStarts += 1
+        if let demoStarted, demoStarts == 1 {
+            await withCheckedContinuation {
+                resumeStart = $0
+                demoStarted.fulfill()
+            }
+        }
+        if let startFailure { throw startFailure }
+        return try await demo.startQuickDemo()
+    }
     var snoozes: [UUID] = []
     var submissions: [TeacherSubmitMutation] = []
     var confirmations: [TeacherSubmitMutation] = []
@@ -164,6 +179,62 @@ final class TeacherPromptTests: XCTestCase {
         c.open(userInfo: payload(), action: "TAKE_ATTENDANCE", responseID: "no-push")
         await c.waitForResolution(); XCTAssertEqual(s.reads, 0)
     }
+    func testQuickDemoVisibilityAndRefresh() async throws {
+        let service = PromptServiceSpy(), c = make(service)
+        func configure(_ gate: TeacherPromptsGate) {
+            c.update(authentication: .signedIn(PromptAccount(id: service.accountID, role: .teacher)),
+                     gate: gate, service: service)
+        }
+        XCTAssertFalse(c.showsQuickDemo)
+        await c.startQuickDemo()
+        XCTAssertEqual(service.demoStarts, 0)
+        var gate = enabled()
+        gate.demoEnabled = true
+        configure(gate)
+        XCTAssertTrue(c.showsQuickDemo)
+        await c.startQuickDemo()
+        let receipt = try XCTUnwrap(c.quickDemoResult).get()
+        XCTAssertEqual(receipt.heads_up_at, "2027-01-07T13:06:00Z")
+        XCTAssertEqual(service.lists, 1)
+        service.startFailure = .tooEarly
+        await c.startQuickDemo()
+        guard case .failure(.tooEarly) = c.quickDemoResult else { return XCTFail("Expected the cooldown error") }
+        XCTAssertFalse(c.startingQuickDemo)
+        XCTAssertEqual(service.lists, 1)
+        gate.workflowFlag = false
+        configure(gate)
+        XCTAssertFalse(c.showsQuickDemo)
+        XCTAssertNil(c.quickDemoResult)
+        gate = enabled()
+        gate.demo = true
+        configure(gate)
+        XCTAssertTrue(c.showsQuickDemo)
+        c.setUnlocked(false)
+        XCTAssertFalse(c.showsQuickDemo)
+    }
+
+    func testQuickDemoIgnoresRepeatTapAndDiscardsSignedOutResult() async {
+        let service = PromptServiceSpy(), c = make(service)
+        var gate = enabled()
+        gate.demoEnabled = true
+        c.update(authentication: .signedIn(PromptAccount(id: service.accountID, role: .teacher)),
+                 gate: gate, service: service)
+        let pending = expectation(description: "Quick demo request in flight")
+        service.demoStarted = pending
+        let task = Task { await c.startQuickDemo() }
+        await fulfillment(of: [pending], timeout: 2)
+        XCTAssertTrue(c.startingQuickDemo)
+        await c.startQuickDemo()
+        XCTAssertEqual(service.demoStarts, 1)
+        _ = c.beginSignOut()
+        service.resumeStart?.resume()
+        await task.value
+        XCTAssertFalse(c.showsQuickDemo)
+        XCTAssertFalse(c.startingQuickDemo)
+        XCTAssertNil(c.quickDemoResult)
+        XCTAssertEqual(service.lists, 0)
+    }
+
     func testBothDeepLinksMalformedAndForeignRejected() async throws {
         let s = PromptServiceSpy(), c = make(s)
         _ = try await open(c)
@@ -625,6 +696,23 @@ final class ConvexTeacherTransportTests: XCTestCase {
         _ = try await restored.profile()
         try await restored.signOut()
         XCTAssertFalse(try session(url, memory).restore())
+    }
+
+    func testQuickDemoMutationEnvelopeAndTimes() async throws {
+        let lesson = UUID(), headsUp = "2027-01-07T13:01:00.000Z", attendance = "2027-01-07T13:02:00.000Z"
+        let url = ConvexProtocolStub.prepare([signIn, profile(access),
+            step("mutation", "demo:start_quick_demo", token: access,
+                 value: ["lesson_id": lesson.uuidString, "heads_up_at": headsUp, "attendance_at": attendance])])
+        defer { ConvexProtocolStub.finish(url) }
+        let auth = session(url, PromptMemory())
+        try await auth.signIn(email: email, password: input)
+        let staff = try await auth.profile()
+        XCTAssertNil(staff.demo_enabled) // Older profile responses keep the control hidden.
+        let rpc = TeacherPromptRPC(accountID: owner, session: auth, allowed: { true }, masterEnabled: { true })
+        let result = try await TeacherPromptService(rpc: rpc, allowed: { true }).startQuickDemo()
+        XCTAssertEqual(result.lesson_id, lesson)
+        XCTAssertEqual(result.heads_up_at, headsUp)
+        XCTAssertEqual(result.attendance_at, attendance)
     }
 
     func testMarkRequestAndAllDomainErrorCodes() async throws {

@@ -30,6 +30,12 @@ final class TeacherPromptCoordinator: ObservableObject {
     @Published var needsSignIn = false
     @Published private(set) var listBusy = false
     @Published private(set) var optedIn = false
+    @Published private(set) var startingQuickDemo = false
+    @Published private(set) var quickDemoResult: Result<TeacherQuickDemo, TeacherPromptError>?
+    var showsQuickDemo: Bool {
+        gate.workflow && (gate.demo || gate.demoEnabled) && unlocked && accountID != nil && service?.accountID == accountID
+    }
+    private var listRequest = UUID()
     private(set) var authentication: PromptAuthentication = .restoring
     @Published private(set) var unlocked = false
     private(set) var registration: TeacherPushRegistration?
@@ -71,7 +77,7 @@ final class TeacherPromptCoordinator: ObservableObject {
     }
 
     /// Called only after profile + flags load; legacy tutor is deliberately not teacher.
-    func configure(profile: Profile?, session: ConvexTeacherSession? = nil) {
+    func configure(profile: Profile?, session: ConvexTeacherSession? = nil, demoEnabled: Bool = false) {
         guard masterEnabled else { return }
         guard let profile else { update(authentication: .signedOut, gate: TeacherPromptsGate(master: true), service: nil); return }
         let demo = DemoMode.isActive
@@ -79,7 +85,7 @@ final class TeacherPromptCoordinator: ObservableObject {
         let nextGate = TeacherPromptsGate(master: masterEnabled,
             workflowFlag: FeatureFlagStore.shared.isEnabled(.teacherPrompts),
             pushFlag: FeatureFlagStore.shared.isEnabled(.teacherPromptPush), role: profile.role,
-            active: demo || profile.active == true, optedIn: optedIn, demo: demo)
+            active: demo || profile.active == true, optedIn: optedIn, demo: demo, demoEnabled: demoEnabled)
         let account = PromptAccount(id: profile.id, role: PromptAccount.Role(rawValue: profile.role) ?? .other,
                                     isActive: nextGate.active)
         var nextService = service
@@ -154,6 +160,7 @@ final class TeacherPromptCoordinator: ObservableObject {
             teacherPromptsEnabled: gate.workflow, isUnlocked: unlocked), now: Date()) }
     }
     private func invalidatePresentation() {
+        startingQuickDemo = false; quickDemoResult = nil
         generation = UUID(); resolutionTask?.cancel(); resolutionTask = nil; resolvingID = nil
         lessonModel?.invalidate(); lessonModel = nil; presented = false; listBusy = false
     }
@@ -226,22 +233,42 @@ final class TeacherPromptCoordinator: ObservableObject {
         guard gate.workflow, unlocked else { return }
         await loadLessons()
     }
-    func loadLessons() async {
-        guard gate.workflow, unlocked, let service, service.accountID == accountID, !listBusy else { return }
+    func startQuickDemo() async {
+        guard showsQuickDemo, !startingQuickDemo, let service else { return }
         let started = generation
+        startingQuickDemo = true
+        quickDemoResult = nil
+        defer { if started == generation { startingQuickDemo = false } }
+        do {
+            let receipt = try await service.startQuickDemo()
+            guard generation == started else { return }
+            quickDemoResult = .success(receipt)
+            await loadLessons(replacingCurrent: true)
+        } catch {
+            guard generation == started else { return }
+            let failure = error as? TeacherPromptError ?? .network
+            quickDemoResult = .failure(failure)
+            if failure == .sessionExpired { expireSession(lessonID: nil) }
+        }
+    }
+
+    func loadLessons(replacingCurrent: Bool = false) async {
+        guard gate.workflow, unlocked, let service, service.accountID == accountID, !listBusy || replacingCurrent else { return }
+        let started = generation, request = UUID()
+        listRequest = request
         listBusy = true
-        defer { if started == generation { listBusy = false } }
+        defer { if started == generation, listRequest == request { listBusy = false } }
         do {
             let result = try await service.lessons()
-            guard started == generation, gate.workflow, unlocked else { return }
+            guard started == generation, listRequest == request, gate.workflow, unlocked else { return }
             lessons = result; message = nil
             let done = (result.lessons + result.backlog).filter { $0.state == "submitted" }.map(\.id)
             completed.formUnion(done)
             for id in done { await effects.removeDelivered(lessonID: id) }
-            guard started == generation else { return }
+            guard started == generation, listRequest == request else { return }
             await effects.badge(result.outstanding_count)
         } catch {
-            guard started == generation else { return }
+            guard started == generation, listRequest == request else { return }
             message = (error as? TeacherPromptError ?? .network).message
             if error as? TeacherPromptError == .sessionExpired { expireSession(lessonID: nil) }
         }

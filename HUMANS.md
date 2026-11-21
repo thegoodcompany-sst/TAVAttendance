@@ -1252,6 +1252,7 @@ No new copy, commit, push, remote API/DB, real push or deploy.
   Verify large Dynamic Type does not clip the banner, downward drags retain unsaved
   review/notes, and Back to lessons still exits. The screenshot job must retain
   captures 01–06 for each theme; pass-3 native unit/UI tests remain unrun on Linux.
+- [ ] Verify the quick demo on a DEV-connected iPhone with reminders enabled. Start it from My lessons, compare both arrivals with the displayed times, and open attendance from the second notification. Check the light/dark offline screenshots for the button and confirmation.
 - [ ] Obtain Edmund's approval for all native stand-in copy in
   `docs/teacher-prompts/strings.md`; test All present → optional adjustments →
   Confirm and submit with staff (atomic RPC without adjustments, individual marks

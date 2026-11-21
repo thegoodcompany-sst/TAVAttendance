@@ -218,13 +218,14 @@ export async function createLesson(
     | "end"
     | "lead"
     | "demo"
+    | "quickDemo"
     | "reason"
   >,
 ) {
   const p = await ctx.db.get(fields.lead);
   if (
     !p?.active ||
-    p.role !== "teacher" ||
+    (p.role !== "teacher" && !fields.quickDemo) ||
     !(fields.end > fields.start && fields.end - fields.start <= 240 * minute)
   )
     fail("TP_INVALID_INPUT");

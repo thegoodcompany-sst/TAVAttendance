@@ -219,6 +219,11 @@ web copy where suitable. UI strings are never authored in view/service files.
 | `submitted` | Submitted | Pending |
 | `cancelled` | Cancelled | Pending |
 | `signOut` | Sign out | Pending |
+| `runDemo` | Run demo (pings in 1 and 2 min) | Pending |
+| `demoStarted` | Demo started. Pings at {heads-up time} and {attendance time}. | Pending |
+| `demoWait` | Wait 20 seconds between demos. | Pending |
+| `demoFailed` | Couldn’t start the demo. Try again. | Pending |
+| Quick fixture class label (Convex) | Demo English (quick demo) {suffix} | Pending |
 | `demoClass` | Demo Mathematics | Pending |
 | `demoTeacher` | Demo Teacher | Pending |
 | `demoStudentPrefix` | Demo Student | Pending |

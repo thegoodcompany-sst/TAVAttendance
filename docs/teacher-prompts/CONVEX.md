@@ -19,7 +19,7 @@ Every staff authorization lookup resolves the JWT session subject with `getAuthU
 
 ## Planning and dispatch
 
-Each lesson has four logical plan rows. The default offsets from end are −5, 0, +15 and +60 minutes. Plans are deferred across Singapore quiet hours to 09:00, spaced by at least five minutes. Overdue is derived from the final planned time plus fifteen minutes. For a 21:00 finish this means 09:15 the next day. Admin can see unfinished lessons from scheduled end. Snooze postpones pending stages by up to three ten-minute requests. Internal `settings:updatePolicy` validates offsets, grace and the snooze limit, then replans open lessons atomically.
+Regular lessons and the operator-seeded demo each have four logical plan rows. The default offsets from end are −5, 0, +15 and +60 minutes. Plans are deferred across Singapore quiet hours to 09:00, spaced by at least five minutes. Overdue is derived from the final planned time plus fifteen minutes. For a 21:00 finish this means 09:15 the next day. Admin can see unfinished lessons from scheduled end. Snooze postpones pending stages by up to three ten-minute requests. Internal `settings:updatePolicy` validates offsets, grace and the snooze limit, then replans open lessons atomically.
 
 A minute cron snapshots up to five recent active devices per due stage. Normal dispatch latency is up to one tick plus scheduling latency. It skips obsolete stages after a delay. Missing devices produce one terminal outcome. An indexed plan/device lookup and Convex transaction conflict detection prevent duplicate fan-out. A claim schedules the Node action in the same transaction. Its prepare mutation rechecks the lease, assignment, revision, device, flags, time and completion. Only prepare can move a claim into sending.
 
@@ -32,7 +32,7 @@ The APNs action uses HTTP/2, an allowlisted payload and a stable request/collaps
 | `CONVEX_DEPLOYMENT` | Local CLI deployment selection, held in ignored configuration |
 | `CONVEX_DEPLOY_KEY` | Scoped operator/CI deployment credential for a separately approved release |
 | `CONVEX_CLOUD_URL` | Platform-provided cloud origin for the Auth issuer and JWKS |
-| `APNS_DRY_RUN` | Defaults to true. Only the exact value `false` enables real transport. Tagged demo lessons always use dry-run. |
+| `APNS_DRY_RUN` | Defaults to true. Only the exact value `false` enables real transport. Tagged demos also require the explicit demo real-push setting described below. |
 | `APNS_ENV` | `sandbox` or `production`, matching the device registration in real mode |
 | `APNS_KEY_P8`, `APNS_KEY_ID`, `APNS_TEAM_ID` | Private .p8 PEM contents or base64 of the PEM, Apple key ID and developer team ID |
 | `APNS_BUNDLE_ID` | APNs topic, default `com.tava.TAVAttendance` |
@@ -44,6 +44,14 @@ Convex manages signing keys for each deployment. Fresh installs can verify the p
 ## Dev fixture
 
 On an approved development deployment enable `settings:setDemoEnabled {"enabled":true}`. Run `npx convex run seed:demo '{"email":"teacher@example.invalid","minutes":6}'` with the provisioned teacher's email. Repeat calls return the existing tag and lesson UUID. The master flag controls visibility. To restart, pass that tag to `npx convex run seed:wipeDemo '{"tag":"<returned UUID>"}'`, then seed again. All invented class, student, enrollment, lesson, work and delivery records carry this tag. The teacher's profile, account and own device registrations survive the wipe. Restore the demo setting and rollout flags after the exercise.
+
+### Staff quick demo
+
+With the workflow and runtime demo setting enabled, an active teacher or admin can start a two-minute lesson from My lessons. Each start creates an invented class and three roster members assigned to the caller. The only stages are heads-up at +1 minute and attendance at +2 minutes. The latter is the lesson end. Both bypass Singapore quiet hours. Seeded and regular lessons use the configured policy.
+
+The planner schedules a Convex mutation at each due instant. It checks that specific plan and claims eligible device deliveries using the same transactional outbox and leases as the minute cron. Delivery to a phone still depends on registration, the push flag, transport settings and APNs. Completing the lesson closes its pending plans.
+
+Starting again within 20 seconds returns `TP_TOO_EARLY`. A later start atomically removes that caller’s previous quick fixture, including its plans and outbox. Scheduled work for removed rows exits harmlessly. Use `seed:wipeDemo` with the public staff UUID to remove both fixture types for that caller, or with `quick:<staff UUID>` to remove only the quick fixture. [Request and response](CONVEX_API.md#quick-demo)
 
 ## Next.js prototype
 
@@ -69,3 +77,18 @@ One minute tick uses about 43,200 scheduled calls per 30-day month per active de
 Enable Push Notifications for the app's explicit App ID. The mobile release owner enables the matching capability and provisioning profile for the installed build. Create an APNs token-signing key for the intended team, topic and environment. Store its .p8, key ID and team ID in deployment secrets. Device tokens must come from the matching APNs environment. A physical phone pilot must verify permission, receipt, deep link, account switch and opt-out. [Apple APNs token setup](https://developer.apple.com/help/account/capabilities/communicate-with-apns-using-authentication-tokens/)
 
 Sign in with Apple is a future method. Mount the v2 Apple component with its Services ID, team ID, key ID and signing key. For an HTTP prefix of `/oauth/apple`, register `https://<deployment>.convex.site/oauth/apple/callback` on the Services ID. Staff-approved account linking and redirect-origin checks are required before enabling the method. [Convex Auth Apple method](https://github.com/convex/convex-auth/blob/main/packages/core/src/methods/apple/server.ts)
+
+### Operator activation without handing out a secret
+
+On dev, `backend/scripts/activate-staff.mjs` provisions (or re-invites an unactivated) staff profile with a freshly generated invitation, then activates it server-side through `auth:activate` with a password read from an environment variable, and closes the activation session. It never prints the password, invitation or tokens, and refuses to run with a deploy key.
+
+```sh
+cd backend
+STAFF_EMAIL=teacher@example.invalid STAFF_NAME="Teacher Name" STAFF_ROLE=teacher \
+STAFF_PASSWORD_ENV=SOME_ENV_VAR node scripts/activate-staff.mjs
+```
+
+### Test-deployment switches
+
+- `settings:setQuietHours {"quietStart":<min>,"quietEnd":<min>}` sets quiet hours in minutes after Singapore midnight (default 1320/420 = 22:00–07:00; leftovers resume at 09:00 or quiet end if later). Equal values disable quiet hours. Open lessons are replanned.
+- `APNS_DEMO_REAL_PUSH=true` lets demo-tagged lessons send real APNs pushes (they are otherwise always dry-run). Set it only on a dev deployment for a device ping test; never on production.

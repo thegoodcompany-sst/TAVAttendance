@@ -102,6 +102,7 @@ export default defineSchema({
     lead: staff,
     revision: number,
     planRevision: number,
+    quickDemo: v.optional(v.literal(true)),
     snoozes: number,
     snoozedUntil: time,
     overdue: number,
@@ -190,6 +191,8 @@ export default defineSchema({
     offsets: v.array(number),
     grace: number,
     maxSnoozes: number,
+    quietStart: v.optional(number),
+    quietEnd: v.optional(number),
   }).index("key", ["key"]),
   feature_flags: defineTable({
     key: v.union(

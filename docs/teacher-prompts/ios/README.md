@@ -49,6 +49,10 @@ they do not enable real APNs. The screenshot launch uses ephemeral route storage
 so unsigned simulator runs do not depend on Keychain capabilities or real pending links. Demo workflow is also available when ordinary DemoMode
 is entered in a master-enabled build. Its push flag remains OFF.
 
+### Quick demo in My lessons
+
+An unlocked v2 staff session shows **Run demo (pings in 1 and 2 min)** when the profile returns `demo_enabled: true`. The button calls `demo:start_quick_demo` once per tap, disables while pending, then displays the returned Singapore times and reloads the list. The server accepts one start per caller every 20 seconds. In the offline Debug fixture the same control returns a simulated receipt at 21:06 and 21:07 for its fixed 21:05 clock. [Connected demo and APNs settings](../CONVEX.md#staff-quick-demo)
+
 ## Routing, notifications and account boundaries
 
 The package validates canonical `tava://teacher/lesson/<lowercase-uuid>` and
@@ -169,7 +173,7 @@ Its optional screenshot job failed after navigation; see the pass-3 diagnosis be
 --redact=100` passed with no leaks; no global scanner rules were changed.
 
 `TeacherPromptScreenshotTests` launches the real app in Debug demo mode and retains
-six attachments per appearance: lessons list, attendance before, after All present,
+seven attachments per appearance covering the lessons list with the demo button, demo confirmation, attendance before and after All present,
 snooze confirmation, after snooze, and submitted. Light and dark run as independent
 cases, with navigation/readiness predicates and bounded list scrolling. Content above
 is sought toward the top first, using short drags inside the list. Snooze/submitted
@@ -195,7 +199,7 @@ tree. Dark reached 01–05; `48B52AFA-…txt` resolves `teacher.submitted` to an
 labeled “Selected” at y=294.3. `939EF161-…txt` and `E06C0476-…txt` show the same
 identifier on both Image and StaticText; `.firstMatch` picked the decorative image.
 The pinned banner and text-only identifier fix those two implementation defects;
-the tests retain all six captures per theme and require visible outcomes.
+the tests retain all seven captures per theme and require visible outcomes.
 
 Pass-3 local results: `swift test --package-path docs/teacher-prompts/ios` **42/0**;
 `python3 docs/teacher-prompts/ios/check_fixtures.py` **69/0**;
@@ -236,6 +240,10 @@ account-bound navigation/retries and device opt-out. Push is optional.
 Keep snooze/submit/error feedback visible above the scrolling register, announce
 outcomes, and protect unsaved review/notes from gesture dismissal with an explicit exit.
 
+In My lessons, show the quick-demo control for active v2 staff when my_profile.demo_enabled is true.
+Call demo:start_quick_demo with {}, disable repeat taps while in flight, show the two returned
+Singapore times, refresh the list, and display a plain failure message. The offline fixture simulates success.
+
 ## iOS files changed
 - iOS/TAVAttendance/Core/TeacherPromptCoordinator.swift — route/auth/lock lifecycle.
 - iOS/TAVAttendance/Core/TeacherPromptNotifications.swift — device/action boundary.
@@ -258,6 +266,8 @@ snooze_prompt and unregister_device. APNs register_device is not an FCM contract
 FCM schema/transport remains a separately reviewed decision. Never dual-write v1/v2.
 
 ## Sample test to write
+demoDisabled(); assert(buttonHidden)
+demoEnabled(); tapQuickDemoTwiceWhilePending(); assert(oneMutation && bothReturnedTimesShown && listRefreshed)
 allPresent(); submit(); assert(oneAtomicConfirmation && existingLateAndInformedAbsencePreserved)
 allPresent(); adjustLate(); submit(); assert(perStudentMarksThenSubmit)
 submitNetworkFailure(); retry(); assert(sameMutationAndRevisions)
@@ -284,6 +294,10 @@ CAS, optional bounded notes, explicit snooze and submit; push is a convenience.
 Keep snooze/submit/errors visible while scrolling, announce outcomes through a live
 region, and protect unsaved review/notes from accidental dismissal with an explicit exit.
 
+In My lessons, show the quick-demo control for active v2 staff when my_profile.demo_enabled is true.
+Call demo:start_quick_demo with {}, disable repeat taps while in flight, show the two returned
+Singapore times, refresh the list, and display a plain failure message. The offline fixture simulates success.
+
 ## iOS files changed
 - iOS/TAVAttendance/Services/ConvexTeacherSession.swift and TeacherPromptService.swift — Auth, request envelopes and RPC names.
 - iOS/TAVAttendance/Views/TeacherPrompts/TeacherLessonModel.swift — mutation/retry policy.
@@ -302,6 +316,8 @@ docs/teacher-prompts/CONVEX_API.md. Use auth:signIn, auth:refreshSession and aut
 Keep credentials server-side and serialize refreshes per user. Keep the SQL demo selector isolated.
 
 ## Sample test to write
+demoDisabled(); assert(buttonHidden)
+demoEnabled(); tapQuickDemoTwiceWhilePending(); assert(oneMutation && bothReturnedTimesShown && listRefreshed)
 unsignedLessonLink(); authenticate(); assert(authorizedLessonBeforeDashboard)
 allPresent(); submit(); assert(oneAtomicConfirmation && stopsPrompts)
 allPresent(); adjustLate(); submit(); assert(perStudentMarksThenSubmit && receiptRevisions)
