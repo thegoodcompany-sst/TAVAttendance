@@ -79,3 +79,8 @@ cd backend
 STAFF_EMAIL=teacher@example.invalid STAFF_NAME="Teacher Name" STAFF_ROLE=teacher \
 STAFF_PASSWORD_ENV=SOME_ENV_VAR node scripts/activate-staff.mjs
 ```
+
+### Test-deployment switches
+
+- `settings:setQuietHours {"quietStart":<min>,"quietEnd":<min>}` sets quiet hours in minutes after Singapore midnight (default 1320/420 = 22:00–07:00; leftovers resume at 09:00 or quiet end if later). Equal values disable quiet hours. Open lessons are replanned.
+- `APNS_DEMO_REAL_PUSH=true` lets demo-tagged lessons send real APNs pushes (they are otherwise always dry-run). Set it only on a dev deployment for a device ping test; never on production.

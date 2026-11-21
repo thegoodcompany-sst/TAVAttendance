@@ -3,17 +3,34 @@ import type { MutationCtx, QueryCtx } from "../_generated/server";
 import { dateSG, day, midnight, minute } from "./common";
 
 export const stages = ["heads_up", "attendance", "follow_up", "final"] as const;
-export const defaults = { offsets: [-5, 0, 15, 60], grace: 15, maxSnoozes: 3 };
+export const defaults = {
+  offsets: [-5, 0, 15, 60],
+  grace: 15,
+  maxSnoozes: 3,
+  quietStart: 22 * 60,
+  quietEnd: 7 * 60,
+};
+export type Quiet = { quietStart?: number; quietEnd?: number };
 export const policy = async (ctx: QueryCtx) =>
   (await ctx.db
     .query("prompt_policy")
     .withIndex("key", (q) => q.eq("key", "default"))
     .unique()) ?? defaults;
-export function deferQuiet(ms: number) {
+// Quiet hours are minutes after Singapore midnight. Leftovers resume at 09:00,
+// or at the end of quiet hours if that is later. start === end disables them.
+export function deferQuiet(ms: number, q: Quiet = defaults) {
+  const qs = q.quietStart ?? defaults.quietStart,
+    qe = q.quietEnd ?? defaults.quietEnd;
+  if (qs === qe) return ms;
   const start = midnight(dateSG(ms)),
-    hours = (ms - start) / (60 * minute);
-  if (hours >= 22) return start + day + 9 * 60 * minute;
-  if (hours < 7) return start + 9 * 60 * minute;
+    mins = (ms - start) / minute,
+    resume = Math.max(9 * 60, qe) * minute;
+  if (qs > qe) {
+    if (mins >= qs) return start + day + resume;
+    if (mins < qe) return start + resume;
+    return ms;
+  }
+  if (mins >= qs && mins < qe) return start + resume;
   return ms;
 }
 export const plansFor = (ctx: QueryCtx, lesson: Id<"lessons">) =>
@@ -89,6 +106,7 @@ export async function planLesson(ctx: MutationCtx, id: Id<"lessons">) {
         l.snoozedUntil ?? -Infinity,
         prev + 5 * minute,
       ),
+      config,
     );
     prev = due;
     const fields = {

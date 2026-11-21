@@ -8,6 +8,7 @@ import {
   cancelBox,
   closePlan,
   deferQuiet,
+  policy,
   plansFor,
   stages,
 } from "./lib/planner";
@@ -72,7 +73,10 @@ async function materialize(
 ) {
   const current = await eligible(ctx, p, now);
   if (!current) return;
-  const available = deferQuiet(Math.max(current.l.start, now));
+  const available = deferQuiet(
+    Math.max(current.l.start, now),
+    await policy(ctx),
+  );
   if (available > now) {
     await ctx.db.patch(p._id, { available });
     return;
@@ -147,7 +151,10 @@ async function checkBox(ctx: MutationCtx, b: Doc<"outbox">, now: number) {
     await complete(ctx, p);
     return null;
   }
-  const allowed = deferQuiet(Math.max(now, current.l.start));
+  const allowed = deferQuiet(
+    Math.max(now, current.l.start),
+    await policy(ctx),
+  );
   if (allowed > now) {
     await ctx.db.patch(b._id, {
       status: "pending",
@@ -239,7 +246,10 @@ export const prepare = internalMutation({
     const state = await checkBox(ctx, b, now);
     if (!state) return null;
     const { l, p, device, expires } = state;
-    const dry = l.demo !== undefined || process.env.APNS_DRY_RUN !== "false";
+    // Demo lessons stay dry-run unless a test deployment opts in explicitly.
+    const dry =
+      (l.demo !== undefined && process.env.APNS_DEMO_REAL_PUSH !== "true") ||
+      process.env.APNS_DRY_RUN !== "false";
     await ctx.db.patch(id, {
       status: "sending",
       deviceSeen: device.seen,
@@ -312,7 +322,10 @@ export const finish = internalMutation({
       status: r.accepted ? "sent" : retry ? "pending" : "failed",
       deviceSeen: retry ? undefined : b.deviceSeen,
       available: retry
-        ? deferQuiet(now + (b.attempts === 1 ? 1 : 5) * minute)
+        ? deferQuiet(
+            now + (b.attempts === 1 ? 1 : 5) * minute,
+            await policy(ctx),
+          )
         : now,
     });
     await complete(ctx, (await ctx.db.get(b.plan))!);
