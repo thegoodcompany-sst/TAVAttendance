@@ -5,6 +5,7 @@ import PromptRouter
 protocol TeacherPromptServing {
     var accountID: UUID { get }
     func lessons() async throws -> TeacherLessons
+    func startQuickDemo() async throws -> TeacherQuickDemo
     func lesson(_ id: UUID) async throws -> TeacherLessonProjection
     func allPresent(_ mutation: TeacherRegisterMutation) async throws
     @discardableResult func mark(_ mutation: TeacherMark) async throws -> TeacherMarkReceipt
@@ -42,6 +43,8 @@ final class TeacherPromptRPC: TeacherSessionRPC {
         switch name {
         case "my_lessons_today", "lesson_for_prompt":
             kind = "query"; module = "teacher"
+        case "start_quick_demo":
+            kind = "mutation"; module = "demo"
         case "register_device", "unregister_device":
             kind = "mutation"; module = "devices"
         case "mark_attendance", "mark_all_present", "save_feedback", "submit_lesson",
@@ -67,8 +70,11 @@ final class TeacherPromptService: TeacherPromptServing {
         guard allowed() else { throw TeacherPromptError.disabled }
         return try await rpc.call(name, parameters: parameters, returning: type)
     }
+    private struct Empty: Encodable {}
+    func startQuickDemo() async throws -> TeacherQuickDemo {
+        try await call("start_quick_demo", Empty(), TeacherQuickDemo.self)
+    }
     func lessons() async throws -> TeacherLessons {
-        struct Empty: Encodable {}
         return try await call("my_lessons_today", Empty(), TeacherLessons.self)
     }
     func lesson(_ id: UUID) async throws -> TeacherLessonProjection {

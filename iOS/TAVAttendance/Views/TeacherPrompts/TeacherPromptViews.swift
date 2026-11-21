@@ -9,6 +9,24 @@ struct TeacherLessonsView: View {
         NavigationStack {
             List {
                 if coordinator.gate.demo { Text(PromptStrings.demo).foregroundStyle(.secondary) }
+                if coordinator.showsQuickDemo {
+                    Section {
+                        Button(PromptStrings.runDemo) { Task { await coordinator.startQuickDemo() } }
+                            .disabled(coordinator.startingQuickDemo)
+                            .accessibilityIdentifier("teacher.runDemo")
+                        if let result = coordinator.quickDemoResult {
+                            switch result {
+                            case .success(let receipt):
+                                Text(PromptStrings.demoStarted(
+                                    TeacherPromptFormat.time(receipt.heads_up_at, dateStyle: .none),
+                                    TeacherPromptFormat.time(receipt.attendance_at, dateStyle: .none)))
+                                    .accessibilityIdentifier("teacher.demoStarted")
+                            case .failure(let error):
+                                Text(error == .tooEarly ? PromptStrings.demoWait : PromptStrings.demoFailed)
+                            }
+                        }
+                    }
+                }
                 if let message = coordinator.message {
                     Section {
                         Text(message).foregroundStyle(.secondary)
@@ -246,7 +264,7 @@ enum TeacherPromptFormat {
         default: return PromptStrings.unavailable
         }
     }
-    static func time(_ value: String) -> String {
+    static func time(_ value: String, dateStyle: DateFormatter.Style = .medium) -> String {
         let parser = ISO8601DateFormatter()
         parser.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
         var date = parser.date(from: value)
@@ -256,7 +274,7 @@ enum TeacherPromptFormat {
         formatter.locale = Locale(identifier: "en_SG")
         formatter.calendar = Calendar(identifier: .gregorian)
         formatter.timeZone = TimeZone(identifier: "Asia/Singapore")
-        formatter.dateStyle = .medium; formatter.timeStyle = .short
+        formatter.dateStyle = dateStyle; formatter.timeStyle = .short
         return formatter.string(from: date)
     }
 }

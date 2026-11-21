@@ -196,7 +196,7 @@ final class AuthManager: ObservableObject {
             PushManager.currentRole = staff.role
             FeatureFlagStore.shared.applyTeacherFlags(staff)
             teacherAccessError = nil
-            TeacherPromptCoordinator.shared.configure(profile: profile, session: session)
+            TeacherPromptCoordinator.shared.configure(profile: profile, session: session, demoEnabled: staff.demo_enabled == true)
             isAuthenticated = true
         } catch {
             guard profileRequest == request, session.generation == generation, !DemoMode.isActive,

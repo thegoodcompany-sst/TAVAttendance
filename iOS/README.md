@@ -14,6 +14,8 @@ opens fake data without a network; add `--teacher-prompts-dark` for dark screens
 For a connected teacher build, set `CONVEX_URL` in `Config.xcconfig` (dev example
 `https:/$()/adept-duck-658.convex.cloud`) and pass `TEACHER_PROMPTS_V2_ENABLED=YES`
 to the Debug build. Sign in with an activated Convex staff email and password.
+When the staff profile reports `demo_enabled`, My lessons offers **Run demo (pings in 1 and 2 min)**.
+The confirmation shows both server-scheduled times in Singapore time. The offline Debug fixture simulates the confirmation.
 The app refreshes the token pair from Keychain and loads profile and rollout
 flags from Convex. Master-OFF builds use the usual Supabase settings.
 See [native integration, checks and port handoffs](../docs/teacher-prompts/ios/README.md)

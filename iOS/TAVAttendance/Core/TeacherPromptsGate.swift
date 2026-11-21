@@ -9,6 +9,7 @@ struct TeacherPromptsGate: Equatable {
     var active = false
     var optedIn = false
     var demo = false
+    var demoEnabled = false
 
     var staff: Bool { active && (role == "teacher" || role == "admin") }
     var workflow: Bool { master && workflowFlag && staff }

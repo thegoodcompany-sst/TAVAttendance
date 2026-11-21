@@ -71,6 +71,12 @@ struct TeacherProfile: Decodable {
     let active: Bool
     let teacher_prompts: Bool?
     let teacher_prompt_push: Bool?
+    let demo_enabled: Bool?
+}
+struct TeacherQuickDemo: Decodable {
+    let lesson_id: UUID
+    let heads_up_at: String
+    let attendance_at: String
 }
 struct TeacherMark: Encodable, Equatable {
     let p_lesson_id: UUID

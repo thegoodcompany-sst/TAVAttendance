@@ -5,6 +5,8 @@ This is the source draft for mobile release notes. Keep completed changes under
 
 ## Unreleased
 
+- My lessons now lets active v2 staff start a two-minute lesson when demo mode is enabled. It schedules a heads-up after one minute and attendance after two, including during quiet hours. A new run replaces that staff member’s previous quick demo. The offline iOS fixture previews the confirmation. [Quick demo](docs/teacher-prompts/CONVEX.md#staff-quick-demo)
+
 - Teacher-prompts staff authentication now uses Convex Auth 2.1. Staff still activate with a privately issued invitation. iOS refreshes and signs out through the new session mutations. Sign-out immediately revokes staff access for that session. [Native session contract](docs/teacher-prompts/CONVEX_API.md#session)
 
 - Master-enabled iOS teacher builds now use Convex for staff login, lessons,

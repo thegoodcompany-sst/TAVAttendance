@@ -15,6 +15,12 @@ public enum PromptStrings {
     public static let pushUnavailable = "Open today's lessons to continue."
     public static let storageUnavailable = "Open the lesson link again."
     public static let demo = "Demo · fake data"
+    public static let runDemo = "Run demo (pings in 1 and 2 min)"
+    public static func demoStarted(_ headsUp: String, _ attendance: String) -> String {
+        "Demo started. Pings at \(headsUp) and \(attendance)."
+    }
+    public static let demoWait = "Wait 20 seconds between demos."
+    public static let demoFailed = "Couldn’t start the demo. Try again."
     public static let myLessons = "My lessons"
     public static let backlog = "Still to review"
     public static let outstanding = "to review"
