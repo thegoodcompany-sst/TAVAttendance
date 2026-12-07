@@ -16,6 +16,8 @@ This is the source draft for mobile release notes. Keep completed changes under
 
 - iOS and Android offline sync telemetry counts each successful batch's size,
   preventing chunked queues from inflating the health dashboard's pending total.
+- Dependabot groups Android build plugin upgrades separately from library bumps
+  so wrapper compatibility can be reviewed on its own.
 
 - Web analytics shares one request-local attendance scan for monthly comparisons
   and weekly trends, preserving each date window, RLS, and Study Space filters.

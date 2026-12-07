@@ -73,8 +73,17 @@ updates:
       day: monday
     open-pull-requests-limit: 2
     groups:
-      # Explicit library patterns only — do NOT use "*" (that pulled the
-      # Gradle wrapper jar/scripts into a 12-dep megapack PR).
+      # Dependabot uses the first matching group. Review build plugins together
+      # and update the checked-in wrapper manually if the Android job requires it.
+      android-toolchain:
+        patterns:
+          - "com.android.application"
+          - "org.jetbrains.kotlin.plugin.*"
+          - "com.google.gms.google-services"
+        update-types:
+          - minor
+          - patch
+      # Do not use "*": it also matched the Gradle wrapper.
       android-deps:
         patterns:
           - "androidx*"
