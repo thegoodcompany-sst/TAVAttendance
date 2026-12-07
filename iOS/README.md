@@ -18,6 +18,9 @@ xcodegen generate
 New source files under `TAVAttendance/` are picked up automatically on the next
 generate.
 
+For Swift package minimums, update `packages` in `project.yml` and regenerate.
+CI checks that the generated project agrees with the spec.
+
 ## Credentials
 
 ```bash

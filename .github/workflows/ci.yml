@@ -147,6 +147,12 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - name: Verify XcodeGen package minimums
+        env:
+          GEM_HOME: ${{ runner.temp }}/tava-gems
+        run: |
+          gem install nanaimo --version 0.4.0 --no-document
+          ruby ../scripts/check-ios-package-minimums.rb
       - name: Write build-time placeholders
         run: cp Config.xcconfig.example Config.xcconfig
       - name: Run unit tests
