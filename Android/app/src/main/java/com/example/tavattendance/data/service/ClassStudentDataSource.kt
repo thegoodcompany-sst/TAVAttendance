@@ -119,12 +119,20 @@ internal object ClassStudentDataSource {
     private data class EnrollInsert(
         @SerialName("student_id") val studentId: String,
         @SerialName("class_id") val classId: String,
-        @SerialName("is_active") val isActive: Boolean
+        @SerialName("is_active") val isActive: Boolean,
+        // REL-1: a re-enrolment starts a new enrollment window; leaving the old
+        // enrolled_at would backdate the student through the attendance gap.
+        @SerialName("enrolled_at") val enrolledAt: String
     )
 
     suspend fun enrollStudent(studentId: String, classId: String) {
         db.from("enrollments").upsert(
-            EnrollInsert(studentId = studentId, classId = classId, isActive = true)
+            EnrollInsert(
+                studentId = studentId,
+                classId = classId,
+                isActive = true,
+                enrolledAt = java.time.Instant.now().toString()
+            )
         ) { onConflict = "student_id,class_id" }
     }
 

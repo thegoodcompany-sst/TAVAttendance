@@ -95,6 +95,9 @@ export async function setClassEnrollment(classId: string, studentId: string, enr
         class_id: classId,
         student_id: studentId,
         is_active: true,
+        // REL-1: a re-enrolment starts a new enrollment window; leaving the old
+        // enrolled_at would backdate the student through the attendance gap.
+        enrolled_at: new Date().toISOString(),
         unenrolled_at: null,
       }, { onConflict: 'student_id,class_id' })
     : enrollments.update({
