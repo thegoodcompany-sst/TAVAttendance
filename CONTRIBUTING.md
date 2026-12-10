@@ -152,7 +152,7 @@ the database. Kiosk semantics and the canonical manual QA scripts live in
 |---|---|---|
 | iOS | `DEVELOPER_DIR=/Applications/Xcode-beta.app/Contents/Developer xcodebuild test -project TAVAttendance.xcodeproj -scheme TAVAttendance -destination 'platform=iOS Simulator,name=iPhone 17' CODE_SIGNING_ALLOWED=NO` | `iOS/` |
 | Android | `./gradlew testDebugUnitTest lintDebug assembleDebug --no-daemon` (JDK 17/21) | `Android/` |
-| Web | `bun install --frozen-lockfile && bun audit --audit-level=high && bun run test && bun run lint && bun run build` | `web/` |
+| Web | `bun install --frozen-lockfile && bash ../scripts/audit-web-deps.sh && bun run test && bun run lint && bun run build` | `web/` |
 | Arrival station | `python3 -m unittest discover -s tests` | `station/` |
 
 On this dev Mac, iOS builds require Xcode-beta (`DEVELOPER_DIR` as above) and

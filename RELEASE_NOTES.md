@@ -13,6 +13,8 @@ This is the source draft for mobile release notes. Keep completed changes under
 
 - Web dev tooling: pin cross-spawn to 7.1.1 to fix CI audit advisories
   GHSA-ghv9-86vm-4v8m and GHSA-w3gc-668g-rf8f.
+- Web dependency audit runs daily on main and uses the same high-severity
+  policy as pull requests.
 
 - Advisor watch: reviewed the 46 NEW production advisor findings from run
   40274878700 (service-only RLS tables, self-guarding SECURITY DEFINER RPCs
