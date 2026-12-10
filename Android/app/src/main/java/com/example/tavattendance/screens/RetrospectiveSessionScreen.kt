@@ -43,7 +43,7 @@ import java.time.ZoneOffset
 class PastSessionViewModel(app: Application) : AndroidViewModel(app) {
     private val _sessions = MutableStateFlow<List<Session>>(emptyList())
     val sessions = _sessions.asStateFlow()
-    private val _tutors = MutableStateFlow<List<Profile>>(emptyList())
+    private val _tutors = MutableStateFlow<List<TutorDirectoryEntry>>(emptyList())
     val tutors = _tutors.asStateFlow()
     private val _isLoading = MutableStateFlow(true)
     val isLoading = _isLoading.asStateFlow()
@@ -62,7 +62,7 @@ class PastSessionViewModel(app: Application) : AndroidViewModel(app) {
             runCatching {
                 coroutineScope {
                     val sessions = async { AttendanceService.fetchSessions(classId) }
-                    val tutors = async { AttendanceService.fetchTutors() }
+                    val tutors = async { AttendanceService.fetchTutorDirectory() }
                     sessions.await() to tutors.await()
                 }
             }.onSuccess { (sessions, tutors) ->
@@ -237,7 +237,7 @@ class HistoricalSessionViewModel(app: Application) : AndroidViewModel(app) {
     val roster = _roster.asStateFlow()
     private val _students = MutableStateFlow<List<Student>>(emptyList())
     val students = _students.asStateFlow()
-    private val _tutors = MutableStateFlow<List<Profile>>(emptyList())
+    private val _tutors = MutableStateFlow<List<TutorDirectoryEntry>>(emptyList())
     val tutors = _tutors.asStateFlow()
     private val _isLoading = MutableStateFlow(true)
     val isLoading = _isLoading.asStateFlow()
@@ -258,7 +258,7 @@ class HistoricalSessionViewModel(app: Application) : AndroidViewModel(app) {
                     val session = async { AttendanceService.fetchSession(sessionId) }
                     val roster = async { AttendanceService.fetchRetrospectiveRoster(sessionId) }
                     val students = async { AttendanceService.fetchAllStudents() }
-                    val tutors = async { AttendanceService.fetchTutors() }
+                    val tutors = async { AttendanceService.fetchTutorDirectory() }
                     EditorLoad(
                         session = requireNotNull(session.await()?.takeIf { it.classId == classId }) {
                             "Session unavailable for this class."
@@ -332,7 +332,7 @@ class HistoricalSessionViewModel(app: Application) : AndroidViewModel(app) {
         val session: Session,
         val roster: List<RosterEntry>,
         val students: List<Student>,
-        val tutors: List<Profile>
+        val tutors: List<TutorDirectoryEntry>
     )
 }
 
@@ -514,7 +514,7 @@ private fun PastSessionNotesField(notes: String, onValueChange: (String) -> Unit
 }
 
 @Composable
-private fun TutorSelector(tutors: List<Profile>, selectedId: String?, onSelected: (String?) -> Unit) {
+private fun TutorSelector(tutors: List<TutorDirectoryEntry>, selectedId: String?, onSelected: (String?) -> Unit) {
     var expanded by remember { mutableStateOf(false) }
     val label = tutors.firstOrNull { it.id == selectedId }?.fullName ?: "None"
     Box {

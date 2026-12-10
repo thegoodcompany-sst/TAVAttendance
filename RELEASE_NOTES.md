@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- A tutor can now see other teachers in the Substitute picker. The picker reads
+  the shaped `get_tutor_directory()` RPC (id and full name only, staff callers
+  only), because `profiles` RLS correctly returns a tutor only their own row.
 - Redesigned the web app for staff and families. The sign-in page opens a
   private demo. The dashboard, class lists, student records, reports, parent
   messages, result slips and mobile layouts share clearer navigation, loading
@@ -74,7 +77,7 @@
   their tracking records. Stalled folders leave the job available for retry.
   Empty folders need fewer requests.
 
-The rollout of 062–075 and device checks are tracked in [HUMANS.md](HUMANS.md).
+The rollout of 062–076 and device checks are tracked in [HUMANS.md](HUMANS.md).
 
 ## 1.1.3 — 2026-08-17
 
