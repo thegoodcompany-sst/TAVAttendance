@@ -61,6 +61,19 @@ struct Profile: Codable, Identifiable {
     }
 }
 
+/// Staff-facing teacher picker projection from `get_tutor_directory()`
+/// (migration 073). A tutor's `profiles` read returns only their own row, so
+/// peer selectors (substitute pickers) read this shaped RPC instead.
+struct TutorDirectoryEntry: Codable, Identifiable {
+    let id: UUID
+    let fullName: String
+
+    enum CodingKeys: String, CodingKey {
+        case id
+        case fullName = "full_name"
+    }
+}
+
 struct TAVClass: Codable, Identifiable {
     let id: UUID
     let name: String

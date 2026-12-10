@@ -140,11 +140,21 @@ internal object ClassStudentDataSource {
         }
     }
 
+    /** Admin-facing teacher list (carries phone for the assignment screen).
+     * Admins pass `profiles` RLS; a tutor does not, so peer selectors use
+     * [fetchTutorDirectory] instead. */
     suspend fun fetchTutors(): List<Profile> =
         db.from("profiles").select(Columns.type<Profile>()) {
             filter { eq("role", "tutor") }
             order("full_name", Order.ASCENDING)
         }.decodeList<Profile>()
+
+    /** Teacher picker projection (migration 073). `profiles` RLS returns only
+     * the caller's own row to a tutor, which left the substitute picker empty;
+     * this shaped RPC returns id and full name for every tutor to any staff
+     * caller. */
+    suspend fun fetchTutorDirectory(): List<TutorDirectoryEntry> =
+        db.postgrest.rpc("get_tutor_directory", buildJsonObject {}).decodeList()
 
     suspend fun fetchTutorAssignments(classId: String): List<TutorAssignment> =
         db.from("class_tutor_assignments")

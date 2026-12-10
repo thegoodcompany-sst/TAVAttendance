@@ -17,7 +17,7 @@ private struct PastSessionNotesField: View {
 struct PastSessionFormView: View {
     let tavClass: TAVClass
     let sessions: [Session]
-    let tutors: [Profile]
+    let tutors: [TutorDirectoryEntry]
     let onCreated: (Session) -> Void
     let onExisting: (Session) -> Void
 
@@ -115,7 +115,7 @@ struct HistoricalSessionEditorView: View {
     @StateObject private var network = NetworkMonitor()
     @State private var roster: [RosterEntry] = []
     @State private var students: [Student] = []
-    @State private var tutors: [Profile] = []
+    @State private var tutors: [TutorDirectoryEntry] = []
     @State private var topic: String
     @State private var notes: String
     @State private var subTutorId: UUID?
@@ -230,7 +230,7 @@ struct HistoricalSessionEditorView: View {
         do {
             async let rosterResult = AttendanceService.shared.fetchRetrospectiveRoster(sessionId: session.id)
             async let studentResult = AttendanceService.shared.fetchAllStudents()
-            async let tutorResult = AttendanceService.shared.fetchTutors()
+            async let tutorResult = AttendanceService.shared.fetchTutorDirectory()
             (roster, students, tutors) = try await (rosterResult, studentResult, tutorResult)
         } catch {
             self.error = AppError("Could not load the historical editor.", underlyingError: error)
