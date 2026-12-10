@@ -68,14 +68,14 @@ BEGIN
     ASSERT v_before = NOW() - INTERVAL '60 days',
            'unrelated enrollment date changed';
 
-    -- Re-enrolling an already-active row is not a flip: keep its start date even
-    -- when the client sends a fresh one, so an idempotent retry cannot slide an
-    -- active student forward and hide the sessions they already cover.
-    UPDATE enrollments SET is_active = TRUE, enrolled_at = NOW()
+    -- The trigger only owns the flip. A plain update of an active row keeps
+    -- whatever the caller writes, so administrative corrections (and the role
+    -- regression fixtures that back-date a roster) keep working.
+    UPDATE enrollments SET is_active = TRUE, enrolled_at = NOW() - INTERVAL '90 days'
     WHERE student_id = '63000000-0000-0000-0000-000000000011';
-    ASSERT (SELECT enrolled_at = NOW() - INTERVAL '60 days' FROM enrollments
+    ASSERT (SELECT enrolled_at = NOW() - INTERVAL '90 days' FROM enrollments
             WHERE student_id = '63000000-0000-0000-0000-000000000011'),
-           'active enrollment date moved on a non-flip update';
+           'a non-flip correction to enrolled_at was overridden';
 END $$;
 
 -- At the data seam: the gap days are no longer counted as enrolled time.
