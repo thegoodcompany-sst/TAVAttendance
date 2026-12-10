@@ -9,24 +9,18 @@ import {
   monthlyDropsFromBuckets,
   weeklyAttendanceFromRecords,
 } from '@/lib/queries/analytics-helpers'
+import { fetchCursorPages, fetchRangePages, PAGE_SIZE } from '@/lib/queries/pagination'
 
 // Use an ID cursor so inserts/clears cannot shift later pages. This is not a
-// snapshot of concurrent status changes. Continue to an empty page because a
-// hosted row cap may be smaller than our request.
-async function fetchAttendancePages<T extends { id: string }>(
+// snapshot of concurrent status changes.
+function fetchAttendancePages<T extends { id: string }>(
   context: string,
   fetchPage: (after: string | undefined) => PromiseLike<{
     data: T[] | null
     error: { message: string } | null
   }>,
 ): Promise<T[]> {
-  const rows: T[] = []
-  for (;;) {
-    const { data, error } = await fetchPage(rows.at(-1)?.id)
-    if (error) throw new Error(`${context}: ${error.message}`)
-    if (!data?.length) return rows
-    rows.push(...data)
-  }
+  return fetchCursorPages(context, row => row.id, fetchPage)
 }
 
 export type DailyAttendancePoint = {
@@ -101,20 +95,23 @@ export type AttendanceSummaryRow = {
 /**
  * Every per-student-per-class row from the `attendance_summary` view. The view
  * already excludes study-space, inactive students, and inactive classes at
- * source (migration 016), so this is safe to read directly.
+ * source (migration 016), so this is safe to read directly. It has no id, so
+ * pages are read by offset over its unique (student_id, class_id) grain —
+ * otherwise the tail is silently dropped at the API row cap once the centre
+ * outgrows it.
  */
 export const getAttendanceSummary = cache(async (): Promise<AttendanceSummaryRow[]> => {
   const supabase = await createClient()
-  const { data, error } = await supabase
-    .from('attendance_summary')
-    .select('student_id, student_name, class_id, class_name, total_sessions, present_count, late_count, absent_count, attendance_pct')
-    .order('class_name')
+  const rows = await fetchRangePages('getAttendanceSummary', (from, to) =>
+    supabase
+      .from('attendance_summary')
+      .select('student_id, student_name, class_id, class_name, total_sessions, present_count, late_count, absent_count, attendance_pct')
+      .order('student_id', { ascending: true })
+      .order('class_id', { ascending: true })
+      .range(from, to),
+  )
 
-  if (error) {
-    throw new Error(`getAttendanceSummary: ${error.message}`)
-  }
-
-  return (data ?? []).map((r: any) => ({
+  return rows.map((r: any) => ({
     studentId: r.student_id,
     studentName: r.student_name,
     classId: r.class_id,
@@ -174,7 +171,7 @@ async function fetchAnalyticsAttendance(startDate: string, today: string) {
       .gte('session.session_date', startDate)
       .lte('session.session_date', today)
       .order('id', { ascending: true })
-      .limit(1000)
+      .limit(PAGE_SIZE)
     return after ? query.gt('id', after) : query
   })
   const testMode = await isFeatureEnabled('test_mode')

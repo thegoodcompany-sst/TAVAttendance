@@ -2,7 +2,12 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { createClient } from '@/lib/supabase/server'
 import { isFeatureEnabled } from '@/lib/feature-flags'
 import { dateOffsetInTz, todayInTz } from '@/lib/date'
-import { getAttendanceAnalytics, getMonthlyAttendanceDrops, getWeeklyAttendanceTrend } from './analytics'
+import {
+  getAttendanceAnalytics,
+  getAttendanceSummary,
+  getMonthlyAttendanceDrops,
+  getWeeklyAttendanceTrend,
+} from './analytics'
 
 vi.mock('@/lib/supabase/server', () => ({ createClient: vi.fn() }))
 vi.mock('@/lib/feature-flags', () => ({ isFeatureEnabled: vi.fn(async () => false) }))
@@ -185,5 +190,65 @@ describe('shared analytics scan', () => {
   it('rejects both aggregates if a later shared page fails', async () => {
     mockClient([record(1, '2026-09-07', 'present'), record(2, '2026-10-05', 'absent')], 1, 1)
     await expect(getAttendanceAnalytics()).rejects.toThrow('page unavailable')
+  })
+})
+
+// `attendance_summary` has no id, so it pages by offset over student/class.
+function mockSummaryClient(total: number, cap = 1000, failFrom?: number) {
+  const rows = Array.from({ length: total }, (_, index) => ({
+    student_id: `student-${String(index).padStart(5, '0')}`,
+    student_name: `Student ${index}`,
+    class_id: 'class-1',
+    class_name: 'Maths',
+    total_sessions: 10,
+    present_count: 8,
+    late_count: 1,
+    absent_count: 1,
+    attendance_pct: 90,
+  }))
+  const queries: Record<string, ReturnType<typeof vi.fn>>[] = []
+  const from = vi.fn(() => {
+    let start = 0
+    let end = cap - 1
+    const query: Record<string, ReturnType<typeof vi.fn>> = {
+      select: vi.fn(() => query),
+      order: vi.fn(() => query),
+      range: vi.fn((nextStart: number, nextEnd: number) => { start = nextStart; end = nextEnd; return query }),
+      then: vi.fn((resolve: (value: unknown) => unknown) => Promise.resolve(
+        failFrom !== undefined && queries.length > failFrom
+          ? { data: null, error: { message: 'summary unavailable' } }
+          : { data: rows.slice(start, Math.min(end + 1, start + cap)), error: null },
+      ).then(resolve)),
+    }
+    queries.push(query)
+    return query
+  })
+  vi.mocked(createClient).mockResolvedValue({ from } as unknown as Awaited<ReturnType<typeof createClient>>)
+  return { queries, from }
+}
+
+describe('attendance summary pagination', () => {
+  it('reads every per-student-per-class row past the API row cap', async () => {
+    const { queries, from } = mockSummaryClient(1200)
+    const summary = await getAttendanceSummary()
+    expect(summary).toHaveLength(1200)
+    expect(summary[0]).toEqual({
+      studentId: 'student-00000', studentName: 'Student 0', classId: 'class-1', className: 'Maths',
+      totalSessions: 10, presentCount: 8, lateCount: 1, absentCount: 1, attendancePct: 90,
+    })
+    expect(summary.at(-1)?.studentId).toBe('student-01199')
+    expect(from).toHaveBeenCalledTimes(3)
+    // A unique, deterministic order is what keeps offset pages from overlapping.
+    for (const query of queries) {
+      expect(query.order.mock.calls).toEqual([
+        ['student_id', { ascending: true }],
+        ['class_id', { ascending: true }],
+      ])
+    }
+  })
+
+  it('fails rather than returning a partial summary', async () => {
+    mockSummaryClient(1200, 1000, 0)
+    await expect(getAttendanceSummary()).rejects.toThrow('getAttendanceSummary: summary unavailable')
   })
 })

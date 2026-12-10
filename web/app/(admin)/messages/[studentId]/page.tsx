@@ -2,6 +2,7 @@ import Link from 'next/link'
 import { notFound } from 'next/navigation'
 import { ArrowLeft } from 'lucide-react'
 import { createClient } from '@/lib/supabase/server'
+import { getThreadMessages } from '@/lib/queries/messages'
 import { PageHeader } from '@/components/dashboard/page-header'
 import { MessageComposer } from '@/components/message-composer'
 import { replyToThread } from '@/app/actions/messages'
@@ -36,12 +37,7 @@ export default async function AdminThreadPage({
     .maybeSingle()
 
   // Bound values only after UUID validation so PostgREST .or() never sees free text.
-  const { data: messages } = await supabase
-    .from('messages')
-    .select('id, sender_id, subject, body, sent_at')
-    .eq('student_id', studentId)
-    .or(`sender_id.eq.${parentId},recipient_id.eq.${parentId}`)
-    .order('sent_at', { ascending: true })
+  const messages = await getThreadMessages(studentId, parentId)
 
   return (
     <div className="max-w-3xl mx-auto space-y-6">
@@ -58,10 +54,10 @@ export default async function AdminThreadPage({
 
       <div className="bg-white rounded-[1.25rem] shadow-card overflow-hidden">
         <div className="space-y-3 bg-surface/50 p-5 min-h-[12rem]">
-          {(messages ?? []).length === 0 ? (
+          {messages.length === 0 ? (
             <p className="text-sm text-muted-foreground">No messages in this conversation.</p>
           ) : (
-            (messages ?? []).map(m => {
+            messages.map(m => {
               const fromCentre = m.sender_id !== parentId
               return (
                 <div key={m.id} className={fromCentre ? 'flex justify-end' : 'flex justify-start'}>

@@ -1,6 +1,7 @@
 /* eslint-disable @typescript-eslint/no-explicit-any */
 import { createClient } from '@/lib/supabase/server'
 import { todayInTz, dateOffsetInTz, weekStartOf } from '@/lib/date'
+import { fetchCursorPages, fetchRangePages, PAGE_SIZE } from '@/lib/queries/pagination'
 
 type HealthMetric = {
   current: number
@@ -34,23 +35,35 @@ export async function getHealthMetrics(): Promise<HealthMetrics> {
   const dailyStart = chartStart < previousStart ? chartStart : previousStart
   const previousEnd = new Date(Date.parse(`${currentStart}T00:00:00Z`) - 86_400_000).toISOString().slice(0, 10)
 
-  const [{ data: dailyRows, error: dailyError }, { data: syncRows, error: syncError }] = await Promise.all([
-    supabase
-      .from('app_events_daily')
-      .select('event_date, event_type, name, event_count, duration_ms_p95')
-      .gte('event_date', dailyStart)
-      .lte('event_date', today),
-    supabase
-      .from('app_events')
-      .select('occurred_at, name, properties')
-      .in('name', ['sync_result', 'sync_failure'])
-      .gte('occurred_at', `${previousStart}T00:00:00+08:00`),
+  // Both reads page: one unbounded select would be truncated at the API row cap,
+  // and `app_events` alone can outgrow it in a busy fortnight of sync attempts.
+  const [rows, sync] = await Promise.all([
+    // `app_events_daily` has no id, so page by offset over its unique
+    // (event_date, name, platform, event_type) grain.
+    fetchRangePages<any>('getHealthMetrics daily', (from, to) =>
+      supabase
+        .from('app_events_daily')
+        .select('event_date, event_type, name, event_count, duration_ms_p95')
+        .gte('event_date', dailyStart)
+        .lte('event_date', today)
+        .order('event_date', { ascending: true })
+        .order('name', { ascending: true })
+        .order('platform', { ascending: true })
+        .order('event_type', { ascending: true })
+        .range(from, to),
+    ),
+    fetchCursorPages<any>('getHealthMetrics sync', row => row.id, (after) => {
+      const query = supabase
+        .from('app_events')
+        .select('id, occurred_at, name, properties')
+        .in('name', ['sync_result', 'sync_failure'])
+        .gte('occurred_at', `${previousStart}T00:00:00+08:00`)
+        .order('id', { ascending: true })
+        .limit(PAGE_SIZE)
+      return after ? query.gt('id', after) : query
+    }),
   ])
 
-  if (dailyError) throw new Error(`getHealthMetrics daily: ${dailyError.message}`)
-  if (syncError) throw new Error(`getHealthMetrics sync: ${syncError.message}`)
-
-  const rows = (dailyRows ?? []) as any[]
   const periodRows = (start: string, end?: string) => rows.filter(row =>
     row.event_date >= start && (!end || row.event_date <= end)
   )
@@ -73,7 +86,6 @@ export async function getHealthMetrics(): Promise<HealthMetrics> {
   const currentCrashes = count(currentRows, row => row.event_type === 'crash')
   const previousCrashes = count(previousRows, row => row.event_type === 'crash')
 
-  const sync = (syncRows ?? []) as any[]
   const singaporeDate = new Intl.DateTimeFormat('en-CA', {
     timeZone: 'Asia/Singapore',
     year: 'numeric',

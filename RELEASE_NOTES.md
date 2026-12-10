@@ -5,6 +5,12 @@ This is the source draft for mobile release notes. Keep completed changes under
 
 ## Unreleased
 
+- Web list reads page to an empty page instead of silently truncating at the
+  PostgREST row cap (REL-3): the analytics per-student-per-class summary, the
+  health dashboard's daily aggregates and sync telemetry, and both admin
+  messages views now return every row, and message participant lookups are
+  batched. Errors still throw rather than returning a partial list.
+
 - Web dev tooling: pin cross-spawn to 7.1.1 to fix CI audit advisories
   GHSA-ghv9-86vm-4v8m and GHSA-w3gc-668g-rf8f.
 

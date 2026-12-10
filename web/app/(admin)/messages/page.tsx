@@ -1,21 +1,9 @@
 import Link from 'next/link'
-import { createClient } from '@/lib/supabase/server'
+import { getAdminMessageThreads } from '@/lib/queries/messages'
 import { PageHeader } from '@/components/dashboard/page-header'
 import { Avatar } from '@/components/dashboard/avatar'
 
 export const dynamic = 'force-dynamic'
-
-type MessageRow = {
-  id: string
-  sender_id: string | null
-  recipient_id: string | null
-  student_id: string | null
-  subject: string | null
-  body: string
-  sent_at: string
-  read_at: string | null
-  student: { full_name: string } | null
-}
 
 function relativeTime(iso: string): string {
   const then = new Date(iso).getTime()
@@ -35,44 +23,7 @@ function relativeTime(iso: string): string {
 }
 
 export default async function AdminMessagesPage() {
-  const supabase = await createClient()
-  const { data: messages } = await supabase
-    .from('messages')
-    .select('id, sender_id, recipient_id, student_id, subject, body, sent_at, read_at, student:students(full_name)')
-    .order('sent_at', { ascending: false })
-    .returns<MessageRow[]>()
-
-  const participantIds = [...new Set((messages ?? []).flatMap(m => [m.sender_id, m.recipient_id].filter((id): id is string => Boolean(id))))]
-  const profiles = new Map<string, { role: string; name: string }>()
-  if (participantIds.length > 0) {
-    const { data } = await supabase.from('profiles').select('id, role, full_name').in('id', participantIds)
-    for (const profile of data ?? []) profiles.set(profile.id, { role: profile.role, name: profile.full_name })
-  }
-
-  const threads = new Map<string, { studentId: string; parentId: string; name: string; latest: MessageRow; unread: number }>()
-  for (const m of messages ?? []) {
-    if (!m.student_id) continue
-    const parentId = m.sender_id && profiles.get(m.sender_id)?.role === 'parent' ? m.sender_id : m.recipient_id
-    if (!parentId) continue
-    const key = `${m.student_id}:${parentId}`
-    const existing = threads.get(key)
-    const isUnread = m.read_at === null && m.sender_id === parentId
-    if (!existing) {
-      const parentName = profiles.get(parentId)?.name ?? 'Parent'
-      const studentName = m.student?.full_name ?? 'Unknown student'
-      threads.set(key, {
-        studentId: m.student_id,
-        parentId,
-        name: `${parentName} · ${studentName}`,
-        latest: m,
-        unread: isUnread ? 1 : 0,
-      })
-    } else if (isUnread) {
-      existing.unread += 1
-    }
-  }
-
-  const list = [...threads.entries()]
+  const list = await getAdminMessageThreads()
 
   return (
     <div className="max-w-4xl mx-auto space-y-6">
@@ -87,9 +38,9 @@ export default async function AdminMessagesPage() {
         </div>
       ) : (
         <div className="bg-white rounded-[1.25rem] shadow-card overflow-hidden divide-y divide-border">
-          {list.map(([key, thread]) => (
+          {list.map(thread => (
             <Link
-              key={key}
+              key={thread.key}
               href={`/messages/${thread.studentId}?parentId=${thread.parentId}`}
               prefetch
               className="flex items-center gap-4 p-4 sm:px-5 hover:bg-muted/50 transition-colors"
