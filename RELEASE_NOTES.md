@@ -5,6 +5,12 @@ This is the source draft for mobile release notes. Keep completed changes under
 
 ## Unreleased
 
+- Arrival station: keeps its refresh token and recovers a session that expired
+  after about an hour. A `401` tap now refreshes the token and retries once,
+  falling back to a password sign-in, instead of failing every tap until a
+  manual restart; three consecutive auth failures exit non-zero so systemd
+  restarts the daemon.
+
 - Web dev tooling: pin cross-spawn to 7.1.1 to fix CI audit advisories
   GHSA-ghv9-86vm-4v8m and GHSA-w3gc-668g-rf8f.
 

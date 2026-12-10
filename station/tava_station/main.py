@@ -12,6 +12,8 @@ from tava_station.cue_server import CueState, start_cue_server
 
 log = logging.getLogger("tava.station")
 
+EXIT_AUTH_EXHAUSTED = 3
+
 
 def _tap(client: StationClient, state: CueState, raw_uid: str) -> int:
     uid = normalize_chip_uid(raw_uid)
@@ -24,6 +26,12 @@ def _tap(client: StationClient, state: CueState, raw_uid: str) -> int:
     except Exception:
         state.set_error()
         log.exception("tap_failed")
+        if client.auth_exhausted:
+            log.error(
+                "station_auth_exhausted consecutive_failures=%s exiting_for_restart",
+                client.consecutive_auth_failures,
+            )
+            return EXIT_AUTH_EXHAUSTED
         return 2
     state.set_payload(payload)
     outcome = str(payload.get("outcome") or "error")
@@ -55,14 +63,15 @@ def main(argv: list[str] | None = None) -> int:
     if args.stdin:
         for line in sys.stdin:
             raw = line.strip()
-            if raw:
-                _tap(client, state, raw)
+            if raw and _tap(client, state, raw) == EXIT_AUTH_EXHAUSTED:
+                return EXIT_AUTH_EXHAUSTED
         return 0
 
     from tava_station.nfc_reader import iter_chip_uids
 
     log.info("waiting_for_cards")
     for uid in iter_chip_uids(debounce_seconds=config.debounce_seconds):
-        _tap(client, state, uid)
+        if _tap(client, state, uid) == EXIT_AUTH_EXHAUSTED:
+            return EXIT_AUTH_EXHAUSTED
         time.sleep(0.05)
     return 0

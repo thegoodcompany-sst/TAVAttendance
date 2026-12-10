@@ -145,6 +145,11 @@ Unknown cards may show the full chip UID on the physical station screen so
 staff can type it into the web pair form. After pairing, the website shows
 only the last four characters.
 
+The station keeps its refresh token, so an access token that ages out after
+about an hour does not stop taps: a `401` refreshes the session and retries the
+tap once, falling back to a fresh password sign-in. Three consecutive taps that
+still fail auth exit non-zero and let systemd restart the daemon.
+
 The iPad kiosk stays tap-name. Do not add Core NFC to the App Store app. If
 the station account is signed into iOS, Android, or the website, those
 clients fail closed and offer sign-out.

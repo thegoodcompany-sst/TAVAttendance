@@ -91,4 +91,10 @@ put a service-role key on the box. Unknown cards show the chip UID on the
 physical screen so an admin can type it on the web pair form. The website
 stores the UID; it shows staff only the last four characters afterwards.
 
+A GoTrue access token lasts about an hour, so a tap that comes back `401`
+refreshes the session from the stored refresh token and retries the tap once.
+If the refresh token is rejected, the daemon signs in again with the configured
+station email and password. After three consecutive taps that still fail auth,
+the daemon exits non-zero and the systemd unit restarts it.
+
 Paper fallback remains. This is not a door reader.
