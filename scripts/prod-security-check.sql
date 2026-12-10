@@ -1019,6 +1019,44 @@ BEGIN
 END;
 $$;
 
+-- SEC-1: TRUNCATE is outside RLS and REFERENCES/TRIGGER are DDL powers, so no
+-- client role may hold them on any public relation — not just correction_requests.
+DO $$
+BEGIN
+    ASSERT NOT EXISTS (
+        SELECT 1
+        FROM pg_class c
+        JOIN pg_namespace n ON n.oid = c.relnamespace
+        CROSS JOIN (VALUES ('anon'), ('authenticated')) AS client_role(name)
+        WHERE n.nspname = 'public'
+          AND c.relkind IN ('r', 'p', 'v', 'm', 'f')
+          AND (
+              has_table_privilege(client_role.name, c.oid, 'TRUNCATE')
+              OR has_table_privilege(client_role.name, c.oid, 'REFERENCES')
+              OR has_table_privilege(client_role.name, c.oid, 'TRIGGER')
+          )
+    ), 'SEC-1: anon/authenticated hold TRUNCATE, REFERENCES or TRIGGER on a public relation';
+
+    ASSERT NOT EXISTS (
+        SELECT 1
+        FROM pg_default_acl d
+        CROSS JOIN LATERAL aclexplode(d.defaclacl) AS a
+        JOIN pg_roles grantee ON grantee.oid = a.grantee
+        WHERE d.defaclobjtype = 'r'
+          AND d.defaclnamespace = 'public'::REGNAMESPACE
+          AND d.defaclrole IN (
+              SELECT DISTINCT c.relowner
+              FROM pg_class c
+              JOIN pg_namespace n ON n.oid = c.relnamespace
+              WHERE n.nspname = 'public'
+                AND c.relkind IN ('r', 'p', 'v', 'm', 'f')
+          )
+          AND grantee.rolname IN ('anon', 'authenticated')
+          AND a.privilege_type IN ('TRUNCATE', 'REFERENCES', 'TRIGGER')
+    ), 'SEC-1: default privileges would grant table DDL to anon/authenticated';
+END;
+$$;
+
 -- The cleanup worker deletes completed jobs. completed_at is also the claim lease.
 \pset format unaligned
 \pset tuples_only on
