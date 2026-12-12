@@ -1,14 +1,19 @@
 'use client'
 
-import { useMemo, useState, useTransition } from 'react'
-import { useRouter } from 'next/navigation'
+import { useMemo, useRef, useState, useTransition } from 'react'
 import { Upload } from 'lucide-react'
 import { bulkImportStudents, type BulkImportResult } from '@/app/actions/students'
-import { parseStudentCsv } from '@/lib/csv'
+import { parseStudentCsv, studentCsvDraft } from '@/lib/csv'
 import { NricWarning } from '@/components/nric-warning'
+import { Link } from '@/components/link'
+
+function revealResult(panel: HTMLDivElement | null) {
+  panel?.focus({ preventScroll: true })
+  panel?.scrollIntoView({ block: 'nearest' })
+}
 
 export function ImportForm() {
-  const router = useRouter()
+  const csv = useRef<HTMLTextAreaElement>(null)
   const [text, setText] = useState('')
   const [consent, setConsent] = useState(false)
   const [error, setError] = useState<string | null>(null)
@@ -24,6 +29,18 @@ export function ImportForm() {
   }, [text])
 
   const ready = consent && parsed.length > 0 && !parseError && !result && !isPending
+  const corrections = result?.skipped.filter(issue => issue.action === 'correct') ?? []
+  const needsReview = result?.skipped.some(issue => issue.action === 'verify')
+
+  function editDraft(value: string) {
+    setText(value)
+    setError(null)
+    setConsent(false)
+    if (result) {
+      setResult(null)
+      csv.current?.focus()
+    }
+  }
 
   function handleImport() {
     if (!ready) return
@@ -32,13 +49,11 @@ export function ImportForm() {
       try {
         const res = await bulkImportStudents(parsed, consent)
         if (res.error) setError(res.error)
-        else {
-          setResult(res)
-          setConsent(false)
-          router.refresh()
-        }
+        else setResult(res)
       } catch {
-        setError('We couldn’t confirm the import. Check the student list before importing again.')
+        setResult({ created: 0, skipped: [], error: 'We couldn’t confirm the import. Check the student list before importing again.' })
+      } finally {
+        setConsent(false)
       }
     })
   }
@@ -54,18 +69,16 @@ export function ImportForm() {
         </div>
         <textarea
           id="csv"
+          ref={csv}
           rows={7}
           value={text}
           autoComplete="off"
           spellCheck={false}
           disabled={isPending}
+          readOnly={!!result}
           aria-describedby="nric-warning"
           aria-invalid={!!parseError}
-          onChange={e => {
-            setText(e.target.value)
-            setResult(null)
-            setError(null)
-          }}
+          onChange={e => editDraft(e.target.value)}
           className="field font-mono"
           placeholder="Full name,2010-04-12,School,Sec 2,"
         />
@@ -86,23 +99,47 @@ export function ImportForm() {
       {(parseError || error) && <p role="alert" className="notice notice-error">{parseError || error}</p>}
 
       {result && (
-        <div role="status" className={`notice space-y-2 wrap-anywhere ${result.skipped.length ? 'notice-warning' : 'notice-success'}`}>
-          <p className="font-semibold">Imported {result.created} student{result.created === 1 ? '' : 's'}.</p>
+        <div
+          ref={revealResult}
+          role="region"
+          aria-labelledby="import-summary"
+          tabIndex={-1}
+          className={`notice scroll-mb-4 space-y-3 wrap-anywhere ${result.error || result.skipped.length ? 'notice-warning' : 'notice-success'}`}
+        >
+          <div role="status" className="space-y-2">
+            <p id="import-summary" className="font-semibold">{result.error ?? `Imported ${result.created} student${result.created === 1 ? '' : 's'}.`}</p>
+            {result.skipped.length > 0 && <p>{result.skipped.length} {result.skipped.length === 1 ? 'row needs' : 'rows need'} attention.</p>}
+            {needsReview && <p>Check any unconfirmed rows in the student list before starting another import.</p>}
+          </div>
           {result.skipped.length > 0 && (
-            <ul className="list-disc pl-5">
+            <ul className="max-h-56 list-disc space-y-1 overflow-y-auto pl-5" aria-label="Rows to review" tabIndex={0}>
               {result.skipped.map(s => (
                 <li key={s.row}>Row {s.row} – {s.reason}</li>
               ))}
             </ul>
           )}
-          <p>Check the student list before retrying. Import only rows that are still missing.</p>
+          <div className="flex flex-wrap gap-2">
+            {corrections.length > 0 && !needsReview && (
+              <button
+                type="button"
+                className="btn btn-primary"
+                onClick={() => editDraft(studentCsvDraft(corrections.map(issue => parsed[issue.row - 1])))}
+              >
+                Edit {corrections.length} skipped {corrections.length === 1 ? 'row' : 'rows'}
+              </button>
+            )}
+            <Link className="btn btn-secondary" href="/students">View student list</Link>
+            <button type="button" className="btn btn-ghost" onClick={() => editDraft('')}>Start another import</button>
+          </div>
         </div>
       )}
 
-      <button type="button" onClick={handleImport} className="btn btn-primary w-full" disabled={!ready}>
-        <Upload size={17} aria-hidden />
-        {isPending ? 'Importing…' : parsed.length ? `Import ${parsed.length} student${parsed.length === 1 ? '' : 's'}` : 'Import students'}
-      </button>
+      {!result && (
+        <button type="button" onClick={handleImport} className="btn btn-primary w-full" disabled={!ready}>
+          <Upload size={17} aria-hidden />
+          {isPending ? 'Importing…' : parsed.length ? `Import ${parsed.length} student${parsed.length === 1 ? '' : 's'}` : 'Import students'}
+        </button>
+      )}
     </div>
   )
 }

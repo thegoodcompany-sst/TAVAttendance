@@ -19,6 +19,11 @@ export type StudentInput = {
   notes?: string | null
 }
 
+function refreshStudentLists() {
+  revalidatePath('/students')
+  revalidatePath('/mobile/students')
+}
+
 function isStudentInput(value: unknown): value is StudentInput {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return false
   const input = value as Record<string, unknown>
@@ -93,14 +98,16 @@ export async function createStudent(
     return { error: CREATE_UNCONFIRMED }
   }
 
-  revalidatePath('/students')
+  refreshStudentLists()
   return { error: null }
 }
+
+type ImportIssue = { row: number; reason: string; action: 'correct' | 'verify' }
 
 export type BulkImportResult = {
   error: string | null
   created: number
-  skipped: { row: number; reason: string }[]
+  skipped: ImportIssue[]
 }
 
 const IMPORT_BATCH_SIZE = 100
@@ -118,14 +125,19 @@ async function importBatch(
   return []
 }
 
-function importError(receipt: unknown) {
-  if (!receipt || typeof receipt !== 'object' || !('error' in receipt)) return CREATE_UNCONFIRMED
-  switch (receipt.error) {
-    case 'invalid_date': return INVALID_BIRTH_DATE
-    case 'invalid_input': return 'Check the student details and correct invalid fields.'
-    case 'rejected': return 'The centre could not accept this row. Check the student details.'
-    default: return CREATE_UNCONFIRMED
+function rejectedRow(row: number, reason: string): ImportIssue {
+  return { row, reason, action: 'correct' }
+}
+
+function importIssue(row: number, receipt: unknown): ImportIssue {
+  if (receipt && typeof receipt === 'object' && 'error' in receipt && Object.keys(receipt).length === 1) {
+    switch (receipt.error) {
+      case 'invalid_date': return rejectedRow(row, INVALID_BIRTH_DATE)
+      case 'invalid_input': return rejectedRow(row, 'Check the student details and correct invalid fields.')
+      case 'rejected': return rejectedRow(row, 'The centre could not accept this row. Check the student details.')
+    }
   }
+  return { row, action: 'verify', reason: CREATE_UNCONFIRMED }
 }
 
 export async function bulkImportStudents(
@@ -160,14 +172,14 @@ export async function bulkImportStudents(
   for (const [index, input] of rows.entries()) {
     const row = index + 1
     if (!isStudentInput(input)) {
-      skipped.push({ row, reason: 'Student fields must be text' })
+      skipped.push(rejectedRow(row, 'Student fields must be text'))
       continue
     }
     const fields = studentFields(input)
-    if (!fields.full_name) skipped.push({ row, reason: 'Missing name' })
-    else if (fields.notes && NRIC_RE.test(fields.notes)) skipped.push({ row, reason: 'Notes contain an NRIC/FIN' })
+    if (!fields.full_name) skipped.push(rejectedRow(row, 'Missing name'))
+    else if (fields.notes && NRIC_RE.test(fields.notes)) skipped.push(rejectedRow(row, 'Notes contain an NRIC/FIN'))
     else if (fields.date_of_birth && !isBirthDate(fields.date_of_birth, today)) {
-      skipped.push({ row, reason: INVALID_BIRTH_DATE })
+      skipped.push(rejectedRow(row, INVALID_BIRTH_DATE))
     } else pending.push({ row, fields })
   }
 
@@ -178,12 +190,12 @@ export async function bulkImportStudents(
     for (const [index, { row, fields }] of batch.entries()) {
       const id = confirmedStudentId(receipts[index], fields)
       if (id && !importedIds.has(id)) importedIds.add(id)
-      else skipped.push({ row, reason: importError(receipts[index]) })
+      else skipped.push(importIssue(row, receipts[index]))
     }
   }
   skipped.sort((a, b) => a.row - b.row)
 
-  revalidatePath('/students')
+  if (pending.length) refreshStudentLists()
   return { error: null, created: importedIds.size, skipped }
 }
 
@@ -237,7 +249,7 @@ export async function anonymiseStudent(studentId: string): Promise<{ error: stri
     p_actor_id: user.id,
   })
   if (error) return { error: error.message }
-  revalidatePath('/students')
+  refreshStudentLists()
 
   try {
     // The database mutation removes parent links and the student row, so
@@ -275,7 +287,7 @@ export async function eraseStudent(studentId: string): Promise<{ error: string |
     p_actor_id: user.id,
   })
   if (error) return { error: error.message }
-  revalidatePath('/students')
+  refreshStudentLists()
 
   try {
     await removeStudentPrivateFiles(adminClient, studentId)

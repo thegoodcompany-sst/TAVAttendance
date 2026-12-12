@@ -1,7 +1,6 @@
 'use client'
 
 import { useState } from 'react'
-import { useRouter } from 'next/navigation'
 import { Send } from 'lucide-react'
 import { inviteUser } from '@/app/actions/invite'
 import { useActionFeedback } from '@/components/use-action-feedback'
@@ -15,7 +14,6 @@ const ROLES = [
 type Role = typeof ROLES[number]['value']
 
 export function InviteForm({ canInviteAdmin = false }: { canInviteAdmin?: boolean }) {
-  const router = useRouter()
   const [email, setEmail] = useState('')
   const [fullName, setFullName] = useState('')
   const [role, setRole] = useState<Role>('tutor')
@@ -34,7 +32,6 @@ export function InviteForm({ canInviteAdmin = false }: { canInviteAdmin?: boolea
         setEmail('')
         setFullName('')
         setRole('tutor')
-        router.refresh()
       }
       return result
     })

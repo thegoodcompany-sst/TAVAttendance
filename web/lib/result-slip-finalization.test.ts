@@ -4,8 +4,10 @@ vi.mock('next/cache', () => ({ revalidatePath: vi.fn() }))
 vi.mock('@/lib/feature-flags', () => ({ isFeatureEnabled: mocks.flag }))
 vi.mock('@/lib/supabase/server', () => ({ createClient: mocks.client }))
 vi.mock('@/lib/supabase/admin', () => ({ createAdminClient: mocks.admin }))
+import { revalidatePath } from 'next/cache'
 import { finalizeResultSlipUpload } from '../app/actions/parent-portal'
 const studentId = '11111111-1111-4111-a111-111111111111'
+const resultsPath = `/parent/results/${studentId}`
 const upload = { path: `${studentId}/test.pdf`, fileType: 'application/pdf', fileSize: 8,
   examName: 'Exam', subject: null, score: null, maxScore: null }
 let intent: Record<string, unknown>
@@ -54,6 +56,7 @@ it('retries finalized uploads through the exact-match RPC without Storage or quo
   download.mockResolvedValue({ error: new Error('transient failure') })
   for (let i = 0; i < 3; i++) expect(await finalizeResultSlipUpload(studentId, upload)).toEqual({ error: null })
   expect(rpc).toHaveBeenCalledTimes(3)
+  expect(vi.mocked(revalidatePath).mock.calls).toEqual([[resultsPath], [resultsPath], [resultsPath]])
   expect(list).not.toHaveBeenCalled()
   expect(download).not.toHaveBeenCalled()
   expect(remove).not.toHaveBeenCalled()
@@ -71,19 +74,23 @@ it('does not accept changed metadata as an exact retry after an RPC error', asyn
   persisted = { id: 'result', exam_name: 'Original exam', subject: null, score: null, max_score: null }
   rpc.mockResolvedValue({ error: new Error('already consumed') })
   expect((await finalizeResultSlipUpload(studentId, upload)).error).toMatch(/Could not save/)
+  expect(revalidatePath).not.toHaveBeenCalled()
   expect(download).not.toHaveBeenCalled()
 })
 it('recovers an exact commit after a lost RPC response', async () => {
   persisted = { id: 'result', exam_name: 'Exam', subject: null, score: null, max_score: null }
   rpc.mockResolvedValue({ error: new Error('lost response') })
   expect(await finalizeResultSlipUpload(studentId, upload)).toEqual({ error: null })
+  expect(revalidatePath).toHaveBeenCalledExactlyOnceWith(resultsPath)
   expect(download).toHaveBeenCalledOnce()
 })
 it('allows retry after a transient download failure without deleting the object', async () => {
   download.mockResolvedValueOnce({ error: new Error('transient failure') })
   expect((await finalizeResultSlipUpload(studentId, upload)).error).toMatch(/try again/)
+  expect(revalidatePath).not.toHaveBeenCalled()
   expect(rpc).not.toHaveBeenCalled()
   expect(await finalizeResultSlipUpload(studentId, upload)).toEqual({ error: null })
+  expect(revalidatePath).toHaveBeenCalledExactlyOnceWith(resultsPath)
   expect(remove).not.toHaveBeenCalled()
 })
 it.each(['metadata', 'signature'])('leaves %s rejection cleanup to the expiry worker', async kind => {
@@ -123,9 +130,11 @@ it.each(['expired', 'missing'])('recovers only an exact persisted result with an
   } else intent = undefined as unknown as Record<string, unknown>
   persisted = { id: 'result', exam_name: 'Exam', subject: null, score: null, max_score: null }
   expect(await finalizeResultSlipUpload(studentId, upload)).toEqual({ error: null })
+  expect(revalidatePath).toHaveBeenCalledExactlyOnceWith(resultsPath)
   expect((await finalizeResultSlipUpload(studentId, { ...upload, examName: 'Changed' })).error).toMatch(/expired/)
   persisted = null
   expect((await finalizeResultSlipUpload(studentId, upload)).error).toMatch(/expired/)
+  expect(revalidatePath).toHaveBeenCalledOnce()
   expect(rpc).not.toHaveBeenCalled()
   expect(list).not.toHaveBeenCalled()
   expect(download).not.toHaveBeenCalled()
@@ -141,9 +150,11 @@ it('preserves an ambiguous commit when recovery fails and recovers the original 
   })
   recoveryError = true
   expect(await finalizeResultSlipUpload(studentId, upload)).toMatchObject({ kind: 'ambiguous' })
+  expect(revalidatePath).not.toHaveBeenCalled()
   recoveryError = false
   intent.expires_at = new Date(0).toISOString()
   expect(await finalizeResultSlipUpload(studentId, upload)).toEqual({ error: null })
+  expect(revalidatePath).toHaveBeenCalledExactlyOnceWith(resultsPath)
   expect(rpc).toHaveBeenCalledOnce()
   expect(download).toHaveBeenCalledOnce()
 })
@@ -152,6 +163,7 @@ it('treats a failed expired-intent recovery lookup as ambiguous', async () => {
   intent.expires_at = new Date(0).toISOString()
   recoveryError = true
   expect(await finalizeResultSlipUpload(studentId, upload)).toMatchObject({ kind: 'ambiguous' })
+  expect(revalidatePath).not.toHaveBeenCalled()
   expect(rpc).not.toHaveBeenCalled()
   expect(download).not.toHaveBeenCalled()
 })

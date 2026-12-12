@@ -72,6 +72,41 @@ async function checkLongRegister(page, origin) {
   assert.equal(await rows.count(), total)
 }
 
+async function checkImport(page, origin) {
+  await page.goto(origin + '/students/import')
+  const requests = []
+  const recordImport = request => {
+    if (new URL(request.url()).pathname === '/students/import') requests.push(request.method())
+  }
+  page.on('request', recordImport)
+  const csv = page.getByLabel('CSV rows')
+  const consent = page.getByRole('checkbox')
+  await csv.fill('Sample New\nSample Correction,2014-02-30,"North, East",P6,"Two\nlines"')
+  await consent.check()
+  await page.getByRole('button', { name: 'Import 2 students' }).click()
+  const result = page.getByText('Imported 1 student.', { exact: true })
+  await result.waitFor()
+  await checkPage(page, 'Import students')
+  assert.ok(await result.evaluate(el => document.activeElement.contains(el) && document.activeElement !== document.body))
+  assert.equal(await csv.evaluate(el => el.readOnly), true)
+  await page.getByRole('button', { name: 'Edit 1 skipped row' }).press('Enter')
+  assert.ok(await csv.evaluate(el => el === document.activeElement))
+  assert.equal(await csv.inputValue(), 'full_name,date_of_birth,school,year_of_study,notes\nSample Correction,2014-02-30,"North, East",P6,"Two\nlines"')
+  const submit = page.getByRole('button', { name: 'Import 1 student' })
+  assert.ok(await submit.isDisabled())
+  await csv.fill((await csv.inputValue()).replace('2014-02-30', '2014-02-28'))
+  await consent.check()
+  await submit.click()
+  await result.waitFor()
+  await page.getByRole('link', { name: 'View student list' }).click()
+  await page.getByRole('searchbox').fill('Sample')
+  for (const name of ['Sample New', 'Sample Correction']) {
+    await page.getByText(name, { exact: true }).waitFor()
+  }
+  page.off('request', recordImport)
+  assert.deepEqual(requests, ['POST', 'POST'])
+}
+
 async function checkPage(page, title) {
   await page.waitForFunction(expected => document.title === expected, title + ' · TAVA Attendance')
   await page.evaluate(async () => {
@@ -182,6 +217,7 @@ test('the built app works with a keyboard and a narrow screen using only demo da
   await button('Clear Present for Nick Chan').click()
   await button('Mark Nick Chan Present').waitFor()
 
+  await checkImport(page, origin)
   await checkLongRegister(page, origin)
   await button('Sign out').click()
   await page.waitForURL(origin + '/login')

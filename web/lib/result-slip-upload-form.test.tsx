@@ -22,6 +22,8 @@ vi.mock('@/app/actions/parent-portal', () => ({ prepareResultSlipUpload: mocks.p
 vi.mock('@/lib/supabase/client', () => ({ createClient: () => ({ storage: { from: () => ({ uploadToSignedUrl: mocks.upload }) } }) }))
 import { UploadForm } from '@/app/parent/results/[studentId]/upload-form'
 
+const reset = vi.fn()
+
 beforeEach(() => {
   vi.clearAllMocks()
   mocks.tasks = []
@@ -46,11 +48,12 @@ it('resumes after a lost commit response without preparing or uploading again', 
       committed.add(upload.path)
       return { error: null }
     })
-    const form = UploadForm({ studentId: 'student' })
+    const form = renderForm()
     const submit = () => form.props.onSubmit({ preventDefault() {}, currentTarget: {} } as FormEvent<HTMLFormElement>)
     submit()
     await mocks.tasks.at(-1)
     expect(mocks.error).toHaveBeenLastCalledWith(expect.stringContaining('resume'))
+    expect(reset).not.toHaveBeenCalled()
     expect(mocks.refresh).not.toHaveBeenCalled()
     data.delete('file')
     data.set('exam_name', 'Changed')
@@ -61,7 +64,7 @@ it('resumes after a lost commit response without preparing or uploading again', 
     expect(mocks.finalize).toHaveBeenCalledTimes(2)
     expect(mocks.finalize.mock.calls[1]).toEqual(mocks.finalize.mock.calls[0])
     expect(committed.size).toBe(1)
-    expect(mocks.refresh).toHaveBeenCalledOnce()
+    expectSaved()
   } finally {
     vi.unstubAllGlobals()
   }
@@ -74,7 +77,7 @@ it('retains the reservation after an upload failure and clears it only after suc
   vi.stubGlobal('FormData', class { constructor() { return data } })
   try {
     mocks.upload.mockRejectedValueOnce(new Error('connection lost'))
-    const form = UploadForm({ studentId: 'student' })
+    const form = renderForm()
     const submit = async () => {
       form.props.onSubmit({ preventDefault() {}, currentTarget: {} } as FormEvent<HTMLFormElement>)
       await mocks.tasks.at(-1)
@@ -86,6 +89,7 @@ it('retains the reservation after an upload failure and clears it only after suc
     expect(mocks.upload).toHaveBeenCalledTimes(2)
     expect(mocks.upload.mock.calls[1]).toEqual(mocks.upload.mock.calls[0])
     expect(mocks.finalize).toHaveBeenCalledOnce()
+    expectSaved()
     await submit()
     expect(mocks.prepare).toHaveBeenCalledTimes(2)
   } finally {
@@ -95,7 +99,21 @@ it('retains the reservation after an upload failure and clears it only after suc
 
 function renderForm() {
   mocks.cursor = 0
-  return UploadForm({ studentId: 'student' })
+  const form = UploadForm({ studentId: 'student' })
+  form.props.ref.current = { reset, elements: { namedItem: () => null } }
+  return form
+}
+
+function expectSaved() {
+  const form = renderForm()
+  expect(reset).toHaveBeenCalledOnce()
+  expect(form.props.children[0].props.disabled).toBe(false)
+  expect(form.props.children[1].props.disabled).toBe(false)
+  expect(form.props.children.at(-1).props).toMatchObject({
+    role: 'status',
+    children: 'Result slip sent to TAVA for review.',
+  })
+  expect(mocks.refresh).not.toHaveBeenCalled()
 }
 
 function restartButton(form: ReturnType<typeof UploadForm>) {
@@ -125,7 +143,7 @@ it.each([
     expect(mocks.prepare).toHaveBeenCalledOnce()
     expect(mocks.upload.mock.calls[1]).toEqual(mocks.upload.mock.calls[0])
     expect(mocks.finalize).toHaveBeenCalledOnce()
-    expect(mocks.refresh).toHaveBeenCalledOnce()
+    expectSaved()
   } finally {
     vi.unstubAllGlobals()
   }
@@ -147,6 +165,7 @@ it.each([
     let form = renderForm()
     form.props.onSubmit({ preventDefault() {}, currentTarget: {} })
     await mocks.tasks.at(-1)
+    expect(reset).not.toHaveBeenCalled()
     expect(mocks.refresh).not.toHaveBeenCalled()
     form = renderForm()
     expect(form.props.children[1].props.disabled).toBe(true)
@@ -162,7 +181,7 @@ it.each([
     expect(mocks.prepare).toHaveBeenCalledTimes(2)
     expect(mocks.upload).toHaveBeenLastCalledWith('student/new.pdf', 'new', replacement, { contentType: 'application/pdf' })
     expect(mocks.finalize.mock.calls[1][1].path).toBe('student/new.pdf')
-    expect(mocks.refresh).toHaveBeenCalledOnce()
+    expectSaved()
   } finally {
     vi.unstubAllGlobals()
   }
@@ -191,12 +210,14 @@ it.each(['ambiguous', 'thrown'])('locks the original metadata and replacement af
     await submit()
     expect(renderForm().props.children[0].props.disabled).toBe(true)
     expect(restartButton(renderForm())).toBe(false)
+    expect(reset).not.toHaveBeenCalled()
+    expect(renderForm().props.children.at(-1)).toBe(false)
     await submit()
     expect(mocks.finalize.mock.calls[1]).toEqual(mocks.finalize.mock.calls[0])
     expect(mocks.finalize.mock.calls[2]).toEqual(mocks.finalize.mock.calls[0])
     expect(mocks.prepare).toHaveBeenCalledOnce()
     expect(mocks.upload).toHaveBeenCalledOnce()
-    expect(mocks.refresh).toHaveBeenCalledOnce()
+    expectSaved()
   } finally {
     vi.unstubAllGlobals()
   }
@@ -234,7 +255,7 @@ it.each(['validation', 'thrown'])('allows metadata correction after definite val
     expect(mocks.finalize.mock.calls.at(-1)?.[1]).toEqual({ ...mocks.finalize.mock.calls[0][1], score: 80 })
     expect(mocks.prepare).toHaveBeenCalledOnce()
     expect(mocks.upload).toHaveBeenCalledOnce()
-    expect(mocks.refresh).toHaveBeenCalledOnce()
+    expectSaved()
   } finally {
     vi.unstubAllGlobals()
   }
