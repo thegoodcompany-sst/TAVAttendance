@@ -580,6 +580,10 @@ final class DemoModeTests: XCTestCase {
         XCTAssertFalse(loaded4.isEmpty)
         let loaded5 = try await service.fetchTutors()
         XCTAssertFalse(loaded5.isEmpty)
+        let directory = try await service.fetchTutorDirectory()
+        XCTAssertEqual(directory.map(\.id).sorted(by: { $0.uuidString < $1.uuidString }),
+                       loaded5.map(\.id).sorted(by: { $0.uuidString < $1.uuidString }),
+                       "the teacher picker directory must cover every tutor")
         let loaded6 = try await service.fetchParents()
         XCTAssertFalse(loaded6.isEmpty)
         let kiosk = try await service.fetchKioskEntries()

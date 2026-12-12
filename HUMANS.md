@@ -118,14 +118,19 @@ Dated checks describe that day only. Earlier receipts are in Git at
   pending schema changes. Verify 062 (session closure), 063 (tuition-only
   family data), 064 (kiosk reads and saves), 065 (session preparation),
   066 (web account details), 067 (student imports), 068 (dismissal safety),
-  069 (app health), 070 (role checks), 071 (attendance trends) and 072
-  (client access) in order. Save the existing grants on profiles, grades
-  and dismissals before 072 so a rollback preserves prior access.
-  Verify protected production reports and run Advisor watch for
-  the reviewed commit. Leave 059 on hold.
+  069 (app health), 070 (role checks), 071 (attendance trends), 072
+  (client access) and 073 (tutor directory) in order. Save the existing
+  grants on profiles, grades and dismissals before 072 so a rollback
+  preserves prior access. Verify protected production reports and run
+  Advisor watch for the reviewed commit. Leave 059 on hold.
   Compare a busy class arrival on real iPad and Android devices, check
   the correction prompts and verify the result on the website. Confirm the
   desk can still switch to paper during a network outage.
+  For 073, the Substitute picker reads `get_tutor_directory()`: confirm a
+  signed-in tutor sees peer teachers, a chosen substitute persists, and a
+  parent account cannot reach the picker. Local evidence is a throwaway
+  Postgres apply, the `supabase/tests/tutor_directory_test.sql` regression and
+  its revert script; the native builds and device QA stay pending here.
 
 ## Device and distribution checks
 

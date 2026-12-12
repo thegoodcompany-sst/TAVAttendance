@@ -194,6 +194,10 @@ final class DemoStore: @unchecked Sendable {
         read { d in d.profiles.filter { $0.role == "tutor" }.sorted { $0.fullName < $1.fullName } }
     }
 
+    func fetchTutorDirectory() -> [TutorDirectoryEntry] {
+        fetchTutors().map { TutorDirectoryEntry(id: $0.id, fullName: $0.fullName) }
+    }
+
     func fetchTutorAssignments(classId: UUID) -> [TutorAssignment] {
         read { d in d.assignments.filter { $0.classId == classId } }
     }

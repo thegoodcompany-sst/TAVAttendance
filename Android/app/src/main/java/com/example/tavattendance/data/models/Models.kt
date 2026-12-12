@@ -14,6 +14,15 @@ data class Profile(
     val phone: String? = null
 )
 
+/** Staff-facing teacher picker projection from `get_tutor_directory()`
+ * (migration 073). A tutor's `profiles` read returns only their own row, so
+ * peer selectors (substitute pickers) read this shaped RPC instead. */
+@Serializable
+data class TutorDirectoryEntry(
+    val id: String,
+    @SerialName("full_name") val fullName: String
+)
+
 @Serializable
 data class TAVClass(
     val id: String,

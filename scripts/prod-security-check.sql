@@ -103,6 +103,32 @@ BEGIN
 END;
 $$;
 
+-- 073: the teacher picker reads one shaped peer projection, not `profiles`.
+DO $$
+DECLARE
+    directory CONSTANT REGPROCEDURE := 'public.get_tutor_directory()'::REGPROCEDURE;
+BEGIN
+    ASSERT EXISTS (
+            SELECT FROM pg_proc p
+            WHERE p.oid = directory AND p.prosecdef AND p.provolatile = 's'
+              AND 'search_path=public, pg_temp' = ANY (p.proconfig)
+              AND pg_get_function_result(p.oid) = 'TABLE(id uuid, full_name text)'
+              AND LOWER(p.prosrc) LIKE '%v_role not in (''admin'', ''tutor'')%'
+              AND LOWER(p.prosrc) LIKE '%p.role = ''tutor''%'
+        )
+        AND has_function_privilege('authenticated', directory, 'EXECUTE')
+        AND NOT has_function_privilege('anon', directory, 'EXECUTE')
+        AND NOT has_function_privilege('service_role', directory, 'EXECUTE'),
+        'tutor directory projection, scope or privileges drifted';
+    ASSERT (SELECT bool_and(relrowsecurity) FROM pg_class
+            WHERE oid = 'public.profiles'::REGCLASS)
+        AND EXISTS (SELECT FROM pg_policies
+                    WHERE schemaname = 'public' AND tablename = 'profiles'
+                      AND cmd = 'SELECT'),
+        'profiles row-level security must stay in place for the peer picker';
+END;
+$$;
+
 -- Applying 059 out of sequence can replace the more recent disclosure query.
 DO $$
 DECLARE

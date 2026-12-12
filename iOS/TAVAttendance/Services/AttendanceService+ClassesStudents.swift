@@ -157,11 +157,23 @@ extension AttendanceService {
 
     // MARK: - Tutor assignments
 
+    /// Admin-facing teacher list (carries phone for the assignment screen).
+    /// Admins pass `profiles` RLS; a tutor does not, so peer selectors use
+    /// `fetchTutorDirectory()` instead.
     func fetchTutors() async throws -> [Profile] {
         if DemoMode.isActive { return DemoStore.shared.fetchTutors() }
         return try await db.from("profiles").select()
             .eq("role", value: "tutor").order("full_name")
             .execute().value
+    }
+
+    /// Teacher picker projection (migration 073). `profiles` RLS returns only
+    /// the caller's own row to a tutor, which left the substitute picker empty;
+    /// this shaped RPC returns id and full name for every tutor to any staff
+    /// caller.
+    func fetchTutorDirectory() async throws -> [TutorDirectoryEntry] {
+        if DemoMode.isActive { return DemoStore.shared.fetchTutorDirectory() }
+        return try await db.rpc("get_tutor_directory").execute().value
     }
 
     func fetchTutorAssignments(classId: UUID) async throws -> [TutorAssignment] {
