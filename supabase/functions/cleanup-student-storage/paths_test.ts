@@ -1,4 +1,4 @@
-import { assertEquals } from "jsr:@std/assert@1";
+import { deepStrictEqual as assertEquals } from "node:assert/strict";
 import {
   canonicalUuid,
   joinStoragePath,
@@ -29,7 +29,10 @@ Deno.test("canonicalUuid formats the storage prefix used for student folders", (
 Deno.test("rootNameMatchesStudent only matches equivalent UUID spellings", () => {
   assertEquals(rootNameMatchesStudent(canonical, hex), true);
   assertEquals(rootNameMatchesStudent(hex, hex), true);
-  assertEquals(rootNameMatchesStudent(`{${canonical.toUpperCase()}}`, hex), true);
+  assertEquals(
+    rootNameMatchesStudent(`{${canonical.toUpperCase()}}`, hex),
+    true,
+  );
   assertEquals(rootNameMatchesStudent("other-student-folder", hex), false);
   assertEquals(
     rootNameMatchesStudent("aaaaaaaa-bbbb-cccc-dddd-ffffffffffff", hex),

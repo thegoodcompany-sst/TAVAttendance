@@ -5,6 +5,7 @@ Uses only the local Docker database and seeded tutor. Synchronization observes
 PostgreSQL lock waits, not a sleep presumed long enough for a query to start.
 Run against pre-062 to demonstrate failure, then apply 062 locally and rerun.
 """
+import argparse
 import selectors
 import subprocess
 import time
@@ -146,12 +147,28 @@ def race(kind, attendance_first=False, rollback=False, substitute=False):
         """)
 
 
-if __name__ == '__main__':
-    # Fail before fixture setup/cleanup if the local database is unavailable.
-    query('SELECT 1;')
+def run(pre_lock_control):
+    scenarios = ('insert', 'correction', 'clear', 'empty_clear')
+    if pre_lock_control:
+        for scenario in scenarios:
+            try:
+                race(scenario)
+            except AssertionError as error:
+                if 'ERROR:  attendance accepted after concurrent closure' not in str(error):
+                    raise
+                print(f'{scenario}: reproduced pre-062 stale write')
+            else:
+                raise AssertionError(f'{scenario}: control did not reproduce the race')
+        return
     for is_substitute in (False, True):
-        for scenario in ('insert', 'correction', 'clear', 'empty_clear'):
+        for scenario in scenarios:
             race(scenario, substitute=is_substitute)
             race(scenario, attendance_first=True, substitute=is_substitute)
             race(scenario, rollback=True, substitute=is_substitute)
     print('attendance_session_lock_test: all assertions passed')
+
+
+if __name__ == '__main__':
+    parser = argparse.ArgumentParser()
+    parser.add_argument('--pre-062-control', action='store_true')
+    run(parser.parse_args().pre_062_control)

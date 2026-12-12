@@ -36,6 +36,28 @@ BEGIN
 END;
 $$;
 
+-- RLS can hide a row from DELETE even when a SELECT can still see it.
+CREATE FUNCTION pg_temp.assert_delete_blocked(p_table REGCLASS, p_id UUID)
+RETURNS VOID LANGUAGE plpgsql AS $$
+DECLARE
+    readable BOOLEAN;
+    affected BIGINT;
+    probe TEXT := format('SELECT EXISTS (SELECT 1 FROM %s WHERE id = $1)', p_table);
+BEGIN
+    EXECUTE probe INTO readable USING p_id;
+    PERFORM pg_temp.assert_true(readable, 'missing readable row before delete in ' || p_table);
+    BEGIN
+        EXECUTE format('DELETE FROM %s WHERE id = $1', p_table) USING p_id;
+        GET DIAGNOSTICS affected = ROW_COUNT;
+        PERFORM pg_temp.assert_true(affected = 0, 'direct delete succeeded in ' || p_table);
+    EXCEPTION WHEN insufficient_privilege THEN
+        NULL;
+    END;
+    EXECUTE probe INTO readable USING p_id;
+    PERFORM pg_temp.assert_true(readable, 'missing row after blocked delete in ' || p_table);
+END;
+$$;
+
 -- A second tutor is used for both future-assignment and valid-substitution
 -- checks.  The auth trigger creates a parent profile, which trusted setup then
 -- promotes explicitly.
@@ -1300,11 +1322,11 @@ SELECT pg_temp.assert_true(
 );
 SELECT pg_temp.as_user('00000000-0000-0000-0000-000000000001');
 SET LOCAL ROLE authenticated;
-SELECT pg_temp.expect_rejected($sql$
-    DELETE FROM result_slips
-    WHERE file_path =
-        '38000000-0000-0000-0000-000000000020/authorized.pdf'
-$sql$);
+SELECT pg_temp.assert_delete_blocked(
+    'result_slips',
+    (SELECT id FROM result_slips
+     WHERE file_path = '38000000-0000-0000-0000-000000000020/authorized.pdf')
+);
 RESET ROLE;
 
 -- Identity deletion must preserve the exact path until the signed upload token
@@ -2192,6 +2214,7 @@ SELECT anonymise_student_secure(
     '00000000-0000-0000-0000-000000000001'
 );
 RESET ROLE;
+SET CONSTRAINTS check_reassigned_attendance IMMEDIATE;
 
 SELECT pg_temp.assert_true(
     NOT EXISTS (
@@ -2347,12 +2370,9 @@ SELECT pg_temp.assert_true(
 );
 SELECT pg_temp.as_user('00000000-0000-0000-0000-000000000001');
 SET LOCAL ROLE authenticated;
-SELECT pg_temp.expect_rejected($sql$
-    DELETE FROM students
-    WHERE id = '38000000-0000-0000-0000-000000000024'
-$sql$);
-RESET ROLE;
-SET LOCAL ROLE authenticated;
+SELECT pg_temp.assert_delete_blocked(
+    'students', '38000000-0000-0000-0000-000000000024'
+);
 SELECT pg_temp.expect_rejected($sql$
     SELECT erase_student('38000000-0000-0000-0000-000000000024')
 $sql$);

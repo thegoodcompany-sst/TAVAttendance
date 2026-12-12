@@ -1,6 +1,7 @@
 -- Behaviour checks for migration 059 (NFC arrival station).
 -- Run: psql "$DB_URL" -v ON_ERROR_STOP=1 -f supabase/tests/nfc_arrival_station_test.sql
 BEGIN;
+SET LOCAL plpgsql.check_asserts = on;
 
 CREATE FUNCTION pg_temp.as_user(p_user UUID)
 RETURNS VOID LANGUAGE SQL AS $$
@@ -114,9 +115,39 @@ SELECT pg_temp.expect_error(
 SELECT pg_temp.expect_error(
     $$SELECT arrival_station_tap('04A1B2C3')$$,
     'disabled');
+SELECT pg_temp.as_user('59000000-0000-0000-0000-000000000001');
+SELECT pg_temp.expect_error($$SELECT arrival_station_tap(NULL)$$, 'disabled');
 
 UPDATE feature_flags SET enabled = TRUE WHERE key = 'nfc_sign_in';
 UPDATE feature_flags SET enabled = FALSE WHERE key = 'test_mode';
+
+SET LOCAL ROLE authenticated;
+DO $probe$
+DECLARE
+    v_actor UUID;
+    v_writes BIGINT;
+BEGIN
+    FOREACH v_actor IN ARRAY ARRAY[
+        '00000000-0000-0000-0000-000000000001'::UUID, -- admin
+        '00000000-0000-0000-0000-000000000002'::UUID, -- tutor
+        '00000000-0000-0000-0000-000000000003'::UUID, -- parent
+        '59000000-0000-0000-0000-000000000099'::UUID  -- missing profile
+    ] LOOP
+        PERFORM pg_temp.as_user(v_actor);
+        PERFORM pg_temp.expect_error($$SELECT arrival_station_tap(NULL)$$, 'not authorized');
+    END LOOP;
+
+    PERFORM pg_temp.as_user('59000000-0000-0000-0000-000000000001');
+    SELECT SUM(n_tup_ins + n_tup_upd + n_tup_del) INTO v_writes FROM pg_stat_xact_user_tables;
+    ASSERT v_writes > 0, 'fixture writes must be visible in transaction statistics';
+    ASSERT arrival_station_tap(NULL) = '{"outcome":"unknown_card"}'::JSONB,
+           'station role probe must return only unknown_card';
+    ASSERT (SELECT SUM(n_tup_ins + n_tup_upd + n_tup_del) FROM pg_stat_xact_user_tables) = v_writes,
+           'station role probe must not write any rows, including rate_limit_events';
+END;
+$probe$;
+RESET ROLE;
+SELECT pg_temp.as_user('00000000-0000-0000-0000-000000000001');
 
 DO $nfc$
 DECLARE
@@ -232,10 +263,8 @@ BEGIN
     ASSERT v_tap->>'outcome' = 'marked_absent', 'absent is not auto-overridden';
 
     PERFORM pg_temp.as_user('00000000-0000-0000-0000-000000000001');
-    PERFORM clear_attendance(s.id, '59000000-0000-0000-0000-000000000020', 'nfc-clear-dismiss')
-    FROM sessions s
-    WHERE s.class_id = '59000000-0000-0000-0000-000000000010'
-      AND s.session_date = (NOW() AT TIME ZONE 'Asia/Singapore')::DATE;
+    UPDATE attendance_records SET status = 'present'
+    WHERE student_id = '59000000-0000-0000-0000-000000000020';
     INSERT INTO dismissals (session_id, student_id, dismissed_at, dismissed_by)
     SELECT s.id, '59000000-0000-0000-0000-000000000020', NOW(),
            '00000000-0000-0000-0000-000000000001'

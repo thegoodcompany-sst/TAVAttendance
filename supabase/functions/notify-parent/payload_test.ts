@@ -1,4 +1,4 @@
-import { assertEquals } from "jsr:@std/assert@1";
+import { deepStrictEqual as assertEquals } from "node:assert/strict";
 import { NOTIFIABLE_STATUSES, parsePayload } from "./payload.ts";
 
 const student = "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee";
