@@ -30,16 +30,12 @@ def iter_chip_uids(*, debounce_seconds: float = 2.0, poll_seconds: float = 0.25)
 
     while True:
         connection = reader.createConnection()
+        uid = None
         try:
             connection.connect()
             data, sw1, sw2 = connection.transmit(_GET_UID)
             if sw1 == 0x90 and sw2 == 0x00:
                 uid = normalize_chip_uid(bytes(data))
-                now = time.monotonic()
-                if uid and (uid != last_uid or now - last_at >= debounce_seconds):
-                    last_uid = uid
-                    last_at = now
-                    yield uid
         except (NoCardException, CardConnectionException):
             last_uid = ""
         except Exception:
@@ -49,4 +45,11 @@ def iter_chip_uids(*, debounce_seconds: float = 2.0, poll_seconds: float = 0.25)
                 connection.disconnect()
             except Exception:
                 pass
+        # Release the PC/SC connection before the caller starts a network request.
+        if uid:
+            now = time.monotonic()
+            if uid != last_uid or now - last_at >= debounce_seconds:
+                last_uid = uid
+                last_at = now
+                yield uid
         time.sleep(poll_seconds)

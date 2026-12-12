@@ -3,7 +3,6 @@ from __future__ import annotations
 import argparse
 import logging
 import sys
-import time
 
 from tava_station.chip_uid import normalize_chip_uid
 from tava_station.client import StationClient
@@ -25,7 +24,7 @@ def _tap(client: StationClient, state: CueState, raw_uid: str) -> int:
         payload = client.tap(uid)
     except Exception:
         state.set_error()
-        log.exception("tap_failed")
+        log.error("tap_failed")
         if client.auth_exhausted:
             log.error(
                 "station_auth_exhausted consecutive_failures=%s exiting_for_restart",
@@ -33,9 +32,9 @@ def _tap(client: StationClient, state: CueState, raw_uid: str) -> int:
             )
             return EXIT_AUTH_EXHAUSTED
         return 2
-    state.set_payload(payload)
+    cue = state.set_payload(payload)
     outcome = str(payload.get("outcome") or "error")
-    log.info("outcome=%s", outcome)
+    log.info("cue=%s", cue.tone)
     return 0 if outcome in {"on_time", "late", "already_signed_in"} else 1
 
 
@@ -48,9 +47,14 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
 
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
+    logging.getLogger("httpx").setLevel(logging.WARNING)
     config = load_config(args.config)
     client = StationClient(config.supabase_url, config.supabase_anon_key)
-    client.sign_in(config.station_email, config.station_password)
+    try:
+        client.sign_in(config.station_email, config.station_password)
+    except Exception:
+        log.error("Station sign-in failed. Check connectivity, credentials, station role and nfc_sign_in.")
+        return EXIT_AUTH_EXHAUSTED
 
     state = CueState()
     if not args.no_http:
@@ -73,5 +77,4 @@ def main(argv: list[str] | None = None) -> int:
     for uid in iter_chip_uids(debounce_seconds=config.debounce_seconds):
         if _tap(client, state, uid) == EXIT_AUTH_EXHAUSTED:
             return EXIT_AUTH_EXHAUSTED
-        time.sleep(0.05)
     return 0

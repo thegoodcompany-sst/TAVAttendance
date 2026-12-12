@@ -1,8 +1,9 @@
 # Copy to config.toml (gitignored) or point TAVA_STATION_CONFIG at a private file.
-# Use the anon key only. Never put the service-role key on this box.
+# Use HTTPS for the project URL. HTTP is allowed only for local loopback tests.
+# Use a publishable key or legacy anon JWT. Never use a secret, service-role or user token.
 
 supabase_url = "https://YOUR_PROJECT.supabase.co"
-supabase_anon_key = "YOUR_ANON_KEY"
+supabase_anon_key = "YOUR_PUBLISHABLE_OR_LEGACY_ANON_KEY"
 station_email = "station@local.tava.invalid"
 # Prefer TAVA_STATION_PASSWORD in the environment instead of this field.
 station_password = ""

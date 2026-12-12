@@ -13,7 +13,7 @@ Environment=TAVA_STATION_CONFIG=/etc/tava-station/config.toml
 EnvironmentFile=-/etc/tava-station/env
 ExecStart=/opt/tava-station/.venv/bin/tava-arrival-station
 Restart=on-failure
-RestartSec=3
+RestartSec=60
 NoNewPrivileges=true
 
 [Install]

@@ -3,48 +3,110 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>TAVA arrival</title>
+  <title>TAVA arrival station</title>
   <style>
-    html, body { height: 100%; margin: 0; }
     body {
+      --signal: #185be1;
+      --field: #edf4ff;
+      margin: 0;
+      min-height: 100vh;
+      min-height: 100dvh;
+      display: grid;
+      grid-template-rows: auto 1fr;
+      color: #14213d;
+      background: var(--field);
       font-family: system-ui, sans-serif;
+    }
+    .ok { --signal: #087354; --field: #e5f8ef; }
+    .late { --signal: #a34b08; --field: #fff3d4; }
+    .info { --signal: #193775; }
+    .fail { --signal: #b42340; --field: #ffebee; }
+    header {
       display: flex;
       align-items: center;
-      justify-content: center;
-      color: #fff;
-      background: #193775;
+      gap: .8em;
+      padding: clamp(.8rem, 3vh, 2rem) 5vw;
+      background: white;
+      font-size: clamp(1rem, 2.5vmin, 2rem);
+      font-weight: 600;
     }
-    main { text-align: center; padding: 2rem; }
-    h1 { font-size: clamp(2.5rem, 8vw, 6rem); margin: 0 0 .4em; }
-    p { font-size: clamp(1.25rem, 4vw, 2.5rem); margin: 0; opacity: .95; }
-    body.ok { background: #157a3a; }
-    body.late { background: #c45c12; }
-    body.info { background: #1f4f8a; }
-    body.fail { background: #9b1c1c; }
-    body.idle { background: #193775; }
+    strong {
+      font-weight: 900;
+      letter-spacing: -.06em;
+      font-size: 1.35em;
+      border-bottom: .18em solid #fac12f;
+      line-height: 1.1;
+    }
+    main {
+      text-align: center;
+      align-self: center;
+      padding: 4vmin 5vw 9vmin;
+      overflow-wrap: anywhere;
+    }
+    svg { width: min(38vmin, 23rem); color: var(--signal); }
+    svg g, .idle .status { display: none; }
+    .idle .card, .ok .check, .late .clock, .info .notice, .fail .warning { display: inline; }
+    h1 {
+      margin: .25em auto;
+      max-width: 18ch;
+      text-wrap: balance;
+      font-size: clamp(2.25rem, min(11vw, 10vh), 8rem);
+      font-weight: 800;
+      line-height: 1.08;
+      letter-spacing: -.045em;
+      color: var(--signal);
+    }
+    p {
+      margin: 0 auto;
+      max-width: 36ch;
+      font-size: clamp(1.25rem, min(5vw, 5vh), 4rem);
+      line-height: 1.35;
+      text-wrap: balance;
+    }
   </style>
 </head>
 <body class="idle">
+  <header><strong>TAVA</strong> Arrival station</header>
   <main>
-    <h1 id="title">Tap card</h1>
-    <p id="detail">Hold the card on the reader.</p>
+    <svg viewBox="0 0 180 134" fill="none" aria-hidden="true" stroke="white" stroke-width="8" stroke-linecap="round" stroke-linejoin="round">
+      <g class="card" stroke-width="6">
+        <path d="M42 123h96" stroke="#14213d"/>
+        <rect x="20" y="15" width="140" height="88" rx="13" transform="rotate(-9 90 59)" fill="currentColor" stroke="none"/>
+        <rect x="39" y="46" width="25" height="20" rx="4" transform="rotate(-9 90 59)" fill="#fac12f" stroke="none"/>
+        <path d="M93 55q4 6 2 12m10-23q12 14 6 29m6-40q19 23 9 47"/>
+      </g>
+      <circle class="status" cx="90" cy="67" r="60" fill="currentColor" stroke="none"/>
+      <g class="check"><path d="m62 68 18 18 38-39"/></g>
+      <g class="clock"><circle cx="90" cy="67" r="39"/><path d="M90 43v25l18 10"/></g>
+      <g class="notice"><path d="M90 40v1m0 21v32"/></g>
+      <g class="warning"><path d="M90 39v34m0 20v1"/></g>
+    </svg>
+    <div role="status" aria-atomic="true">
+      <h1 id="title">Tap card</h1>
+      <p id="detail">Hold the card on the reader.</p>
+    </div>
   </main>
   <script>
-    async function tick() {
-      try {
-        const res = await fetch("/cue", { cache: "no-store" });
-        const cue = await res.json();
-        document.body.className = cue.tone || "idle";
-        document.getElementById("title").textContent = cue.title || "Tap card";
-        document.getElementById("detail").textContent = cue.detail || "";
-      } catch (e) {
-        document.body.className = "fail";
-        document.getElementById("title").textContent = "Could not sign in";
-        document.getElementById("detail").textContent = "Use paper and tell a tutor.";
-      }
+    function showCue(cue) {
+      document.body.className = cue.tone;
+      document.getElementById("title").textContent = cue.title;
+      document.getElementById("detail").textContent = cue.detail;
     }
-    tick();
-    setInterval(tick, 400);
+    const events = new EventSource("/events");
+    let disconnected = false;
+    events.onmessage = event => {
+      showCue(JSON.parse(event.data));
+      disconnected = false;
+    };
+    events.onerror = () => {
+      if (disconnected) return;
+      disconnected = true;
+      showCue({
+        tone: "fail",
+        title: "Station disconnected",
+        detail: "Use paper and tell a tutor."
+      });
+    };
   </script>
 </body>
 </html>
