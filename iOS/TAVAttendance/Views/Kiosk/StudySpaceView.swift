@@ -1,11 +1,5 @@
 import SwiftUI
 
-/// Internal Study Space (drop-in room) attendance — migration 015.
-///
-/// Present / Not Here Yet only (no late/absent). Roster is ALL active students.
-/// This attendance is internal reference ONLY and is EXCLUDED from every report,
-/// report card, and parent view (see CLAUDE.md "Study Space tracking" invariant).
-/// Gated by the `study_space_tracking` feature flag; reached from the kiosk header.
 struct StudySpaceView: View {
     @Environment(\.dismiss) private var dismiss
 

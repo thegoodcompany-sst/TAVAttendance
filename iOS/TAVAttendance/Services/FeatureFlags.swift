@@ -2,8 +2,7 @@ import SwiftUI
 import Supabase
 
 /// Feature flags backed by the `feature_flags` Postgres table (migration 012).
-/// Flags ship OFF; an admin flips them when a feature is ready. Read once after
-/// sign-in and exposed app-wide via `@EnvironmentObject`.
+/// Flags ship OFF and refresh alongside the signed-in profile.
 enum FeatureFlag: String {
     case parentPortal       = "parent_portal"
     case pushNotifications  = "push_notifications"
@@ -22,29 +21,31 @@ final class FeatureFlagStore: ObservableObject {
 
     @Published private(set) var flags: [String: Bool] = [:]
 
-    private let db = SupabaseManager.shared.client
-
     private struct Row: Decodable { let key: String; let enabled: Bool }
 
-    /// Refreshes the flag cache. Safe to call repeatedly (e.g. after sign-in).
-    func load() async {
-        if DemoMode.isActive {
-            applyDemoFlags()
-            return
-        }
+    /// Stage the response until AuthManager verifies the profile and session together.
+    @discardableResult
+    func load() async -> [String: Bool] {
+        if DemoMode.isActive { return DemoMode.featureFlags }
+        guard !Task.isCancelled else { return [:] }
         do {
-            let rows: [Row] = try await db
+            let rows: [Row] = try await SupabaseManager.shared.client
                 .from("feature_flags")
                 .select("key, enabled")
                 .execute()
                 .value
-            flags = Dictionary(rows.map { ($0.key, $0.enabled) }, uniquingKeysWith: { _, last in last })
+            return Dictionary(rows.map { ($0.key, $0.enabled) }, uniquingKeysWith: { _, last in last })
         } catch {
             // Fail closed: an unreachable flag table leaves every feature OFF.
             #if DEBUG
             print("FeatureFlagStore: flag load failed (\(type(of: error)))")
             #endif
+            return [:]
         }
+    }
+
+    func replace(with snapshot: [String: Bool]) {
+        flags = snapshot
     }
 
     /// Demo mode uses a fixed local flag set and never reads `feature_flags`.
@@ -52,7 +53,6 @@ final class FeatureFlagStore: ObservableObject {
         flags = DemoMode.featureFlags
     }
 
-    /// Drops cached flags (used when leaving demo mode).
     func clear() {
         flags = [:]
     }

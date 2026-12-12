@@ -49,7 +49,6 @@ struct StudentProfileView: View {
     private var absentCount: Int  { history.filter { $0.status == .absent }.count }
     private var attendanceRate: Double {
         guard !history.isEmpty else { return 0 }
-        // QA-08 / PROD-05: match the Postgres `attendance_summary` view.
         return Double(presentCount + lateCount) / Double(history.count)
     }
 

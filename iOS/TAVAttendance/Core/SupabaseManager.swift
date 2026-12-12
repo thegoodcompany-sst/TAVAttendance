@@ -6,6 +6,7 @@ final class SupabaseManager {
     let client: SupabaseClient
     private let projectURL: URL
     private let anonKey: String
+    private let transport = DemoNetworkGuard.guardedSession()
 
     private init() {
         // A missing or malformed Config.xcconfig must not crash the app: the
@@ -30,8 +31,17 @@ final class SupabaseManager {
         client = SupabaseClient(
             supabaseURL: url,
             supabaseKey: anonKey,
-            options: SupabaseClientOptions(global: .init(session: DemoNetworkGuard.guardedSession()))
+            options: SupabaseClientOptions(global: .init(session: transport))
         )
+    }
+
+    func sessionClient(ownerUserId: UUID) -> PostgrestClient? {
+        guard !DemoMode.isActive, let session = client.auth.currentSession,
+              session.user.id == ownerUserId else { return nil }
+        return pinnedClient(url: projectURL, anonKey: anonKey, accessToken: session.accessToken) { [transport] in
+            try Task.checkCancellation()
+            return try await transport.data(for: $0)
+        }
     }
 
     func replayClient(session: AttendanceReplaySession, records: [PendingAttendanceRecord]) throws -> PostgrestClient {
@@ -57,12 +67,18 @@ struct AttendanceReplaySession {
         guard PendingAttendanceQueueCodec.recordsBelongToOwner(records, ownerUserId: ownerUserId) else {
             throw AppError("Pending attendance belongs to a different account.")
         }
-        // A standalone PostgREST client has no Auth session storage or token refresh
-        // adapter. Expired tokens fail and leave the queue for a later retry.
-        return PostgrestClient(
-            url: url.appendingPathComponent("rest/v1"),
-            headers: ["apikey": anonKey, "Authorization": "Bearer \(accessToken)"],
-            fetch: fetch
-        )
+        return pinnedClient(url: url, anonKey: anonKey, accessToken: accessToken, fetch: fetch)
     }
+}
+
+// A standalone PostgREST client cannot replace the captured token with another
+// account's credentials while the request is suspended. Expired tokens fail.
+private func pinnedClient(
+    url: URL, anonKey: String, accessToken: String, fetch: @escaping PostgrestClient.FetchHandler
+) -> PostgrestClient {
+    PostgrestClient(
+        url: url.appendingPathComponent("rest/v1"),
+        headers: ["apikey": anonKey, "Authorization": "Bearer \(accessToken)"],
+        fetch: fetch
+    )
 }

@@ -2,10 +2,6 @@ import SwiftUI
 import UIKit
 import UserNotifications
 
-/// PROD-02 — registers for APNs and stores the device token so the notify-parent
-/// edge function can reach parents. Entirely gated by the `push_notifications`
-/// feature flag; does nothing until the flag is on (and real APNs entitlements +
-/// keys are configured — see HUMANS.md).
 final class AppDelegate: NSObject, UIApplicationDelegate {
     func application(
         _ application: UIApplication,

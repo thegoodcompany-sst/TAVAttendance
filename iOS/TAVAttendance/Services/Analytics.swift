@@ -35,21 +35,23 @@ struct AppEvent: Encodable {
 /// - No-op unless the `analytics` feature flag is ON (loaded once at sign-in;
 ///   pre-flag events are dropped — acceptable).
 /// - In-memory batch, flushed every 30s and when the app backgrounds.
-/// - **Drop on failure** (`try?`): a failed insert discards the batch. There is
+/// - **Drop on failure**: a failed insert discards the batch. There is
 ///   deliberately no second offline queue — attendance capture must never be
 ///   blocked or complicated by analytics.
 @MainActor
 final class Analytics: NSObject {
-    static let shared = Analytics()
+    static let shared = Analytics(flags: .shared) {
+        SupabaseManager.shared.client.auth.currentSession?.user.id
+    }
 
     /// Buffered events awaiting the next flush. Exposed for tests.
     private(set) var buffer: [AppEvent] = []
 
-    /// Set once from `AuthManager` after the profile resolves.
-    var role: String?
-
-    private let db = SupabaseManager.shared.client
-    private let sessionId = UUID().uuidString
+    private(set) var role: String?
+    private var ownerUserId: UUID?
+    private var sessionId = UUID().uuidString
+    private let flags: FeatureFlagStore
+    private let currentUserId: @MainActor () -> UUID?
     private let platform = "ios"
     private let appVersion = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String
     private let device = UIDevice.current.model
@@ -61,9 +63,27 @@ final class Analytics: NSObject {
     private var flushTimer: Timer?
     private var started = false
 
-    private var enabled: Bool { FeatureFlagStore.shared.isEnabled(.analytics) }
+    init(flags: FeatureFlagStore, currentUserId: @escaping @MainActor () -> UUID?) {
+        self.flags = flags
+        self.currentUserId = currentUserId
+    }
 
     // MARK: - Lifecycle
+
+    func setProfile(_ profile: Profile?) {
+        let owner = !DemoMode.isActive && flags.isEnabled(.analytics) ? profile?.id : nil
+        guard owner != ownerUserId || profile?.role != role else { return }
+        buffer.removeAll()
+        sessionId = UUID().uuidString
+        ownerUserId = owner
+        role = profile?.role
+    }
+
+    private var activeOwner: UUID? {
+        guard let ownerUserId, !DemoMode.isActive, flags.isEnabled(.analytics),
+              currentUserId() == ownerUserId else { return nil }
+        return ownerUserId
+    }
 
     /// Starts the flush timer, background-flush observer and MetricKit crash
     /// subscriber. Side-effect free until called (so tests can construct freely).
@@ -91,16 +111,10 @@ final class Analytics: NSObject {
 
     /// Public entry point — no-op while the flag is OFF.
     func track(_ type: AnalyticsEventType, name: String, properties: JSONObject = [:]) {
-        guard enabled else { return }
-        record(type, name: name, properties: properties)
-    }
-
-    /// Buffers an event unconditionally (no flag gate). The flag gate lives in
-    /// `track`; `record` is the seam used by tests and by `track`.
-    func record(_ type: AnalyticsEventType, name: String, properties: JSONObject = [:]) {
+        guard let activeOwner else { return }
         let event = AppEvent(
             occurred_at: Date(),
-            user_id: db.auth.currentSession?.user.id.uuidString,
+            user_id: activeOwner.uuidString,
             role: role,
             platform: platform,
             app_version: appVersion,
@@ -123,7 +137,9 @@ final class Analytics: NSObject {
     func time<T>(_ name: String, type: AnalyticsEventType = .latency,
                  extra: JSONObject = [:], _ op: () async throws -> T) async rethrows -> T {
         let start = Date()
+        let session = sessionId
         let result = try await op()
+        guard session == sessionId else { return result }
         var props = extra
         props["duration_ms"] = .integer(Int(Date().timeIntervalSince(start) * 1000))
         track(type, name: name, properties: props)
@@ -138,17 +154,24 @@ final class Analytics: NSObject {
 
     /// Sends the buffered batch. **Drops the batch on any failure** — the buffer
     /// is cleared before the await, so a throw simply discards those events.
-    /// `sink` is injectable for tests; production uses the Supabase insert.
+    /// Check the session before every RPC, including after a same-user sign-out/in.
     func flush(using sink: ([AppEvent]) async throws -> Void) async {
         guard !buffer.isEmpty else { return }
         let batch = buffer
         buffer.removeAll()
-        try? await sink(batch)
+        let session = sessionId
+        do {
+            for start in stride(from: 0, to: batch.count, by: 100) {
+                guard session == sessionId, activeOwner != nil, !Task.isCancelled else { return }
+                let end = min(start + 100, batch.count)
+                try await sink(Array(batch[start..<end]))
+            }
+        } catch { return }
     }
 
     func flush() async {
-        // Demo mode is offline by design: never ship telemetry from it.
-        if DemoMode.isActive {
+        guard !buffer.isEmpty else { return }
+        guard let ownerUserId, let client = SupabaseManager.shared.sessionClient(ownerUserId: ownerUserId) else {
             buffer.removeAll()
             return
         }
@@ -157,13 +180,7 @@ final class Analytics: NSObject {
                 let events: [AppEvent]
                 enum CodingKeys: String, CodingKey { case events = "p_events" }
             }
-            for start in stride(from: 0, to: batch.count, by: 100) {
-                let end = min(start + 100, batch.count)
-                try await self.db.rpc(
-                    "submit_app_events",
-                    params: Params(events: Array(batch[start..<end]))
-                ).execute()
-            }
+            try await client.rpc("submit_app_events", params: Params(events: batch)).execute()
         })
     }
 }
@@ -177,7 +194,7 @@ extension Analytics: MXMetricManagerSubscriber {
         let crashes: [(mechanism: String, reason: String)] = payloads.flatMap { payload in
             (payload.crashDiagnostics ?? []).map { d in
                 (d.exceptionType.map { "exception:\($0)" } ?? "crash",
-                 d.terminationReason ?? d.exceptionCode.map { "code:\($0)" } ?? "unknown")
+                 d.exceptionCode.map { "code:\($0)" } ?? "unknown")
             }
         }
         guard !crashes.isEmpty else { return }

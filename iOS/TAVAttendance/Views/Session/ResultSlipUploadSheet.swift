@@ -2,7 +2,7 @@ import SwiftUI
 
 struct ResultSlipUploadSheet: View {
     let studentId: UUID
-    /// When true, exam name is required and `uploaded_by` is set for parent RLS.
+    /// Parent submissions require an exam name and use the parent-only RPC.
     var requireParentFields: Bool = false
     let onSaved: () async -> Void
 
@@ -99,92 +99,37 @@ struct ResultSlipUploadSheet: View {
         let score = Double(scoreText.trimmingCharacters(in: .whitespaces))
         let maxScore = Double(maxScoreText.trimmingCharacters(in: .whitespaces))
 
-        if requireParentFields {
-            if let failure = ResultSlipInputValidation.validate(
-                examName: trimmedName, score: score, maxScore: maxScore
-            ) {
-                saveError = failure.message
-                isSaving = false
-                return
-            }
-            guard let score, let maxScore else {
-                saveError = String(localized: "Couldn't submit result. Please try again.")
-                isSaving = false
-                return
-            }
-
-            let dateFmt = DateFormatter()
-            dateFmt.dateFormat = "yyyy-MM-dd"
-            dateFmt.locale = Locale(identifier: "en_US_POSIX")
-
-            do {
-                _ = try await AttendanceService.shared.submitResultSlip(
-                    studentId: studentId,
-                    examName: trimmedName,
-                    examDate: dateFmt.string(from: examDate),
-                    subject: subject.rawValue,
-                    score: score,
-                    maxScore: maxScore
-                )
-                await onSaved()
-                dismiss()
-            } catch {
-                saveError = error.localizedDescription
-                isSaving = false
-            }
-            return
-        }
-
-        // Staff path: optional fields, no uploaded_by requirement.
-        struct SlipMetadataInsert: Encodable {
-            let studentId: UUID
-            let examName: String?
-            let examDate: String?
-            let subject: String?
-            let score: Double?
-            let maxScore: Double?
-
-            enum CodingKeys: String, CodingKey {
-                case studentId = "student_id"
-                case examName  = "exam_name"
-                case examDate  = "exam_date"
-                case subject
-                case score
-                case maxScore  = "max_score"
-            }
-        }
-
         let dateFmt = DateFormatter()
         dateFmt.dateFormat = "yyyy-MM-dd"
         dateFmt.locale = Locale(identifier: "en_US_POSIX")
-
-        let insert = SlipMetadataInsert(
-            studentId: studentId,
-            examName: trimmedName.isEmpty ? nil : trimmedName,
-            examDate: dateFmt.string(from: examDate),
-            subject: subject.rawValue,
-            score: score,
-            maxScore: maxScore
-        )
+        let date = dateFmt.string(from: examDate)
 
         do {
-            if DemoMode.isActive {
-                _ = DemoStore.shared.createResultSlip(
-                    studentId: insert.studentId, examName: insert.examName, examDate: insert.examDate,
-                    subject: insert.subject, score: insert.score, maxScore: insert.maxScore)
+            if requireParentFields {
+                if let failure = ResultSlipInputValidation.validate(
+                    examName: trimmedName, score: score, maxScore: maxScore
+                ) {
+                    saveError = failure.message
+                    isSaving = false
+                    return
+                }
+                guard let score, let maxScore else {
+                    saveError = String(localized: "Couldn't submit result. Please try again.")
+                    isSaving = false
+                    return
+                }
+                _ = try await AttendanceService.shared.submitResultSlip(
+                    studentId: studentId, examName: trimmedName, examDate: date,
+                    subject: subject.rawValue, score: score, maxScore: maxScore)
             } else {
-                let _: ResultSlip = try await SupabaseManager.shared.client
-                    .from("result_slips")
-                    .insert(insert)
-                    .select()
-                    .single()
-                    .execute()
-                    .value
+                _ = try await AttendanceService.shared.submitStaffResultSlip(
+                    studentId: studentId, examName: trimmedName.isEmpty ? nil : trimmedName,
+                    examDate: date, subject: subject.rawValue, score: score, maxScore: maxScore)
             }
             await onSaved()
             dismiss()
         } catch {
-            saveError = error.localizedDescription
+            saveError = String(localized: "Couldn't confirm whether the result was saved. Reopen the student profile and check results before trying again.")
             isSaving = false
         }
     }

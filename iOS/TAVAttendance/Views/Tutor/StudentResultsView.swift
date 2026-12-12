@@ -125,7 +125,6 @@ private struct ResultEntrySheet: View {
     var onChange: (ResultSlipSubject, String?) -> Void
 
     @Environment(\.dismiss) private var dismiss
-    @State private var error: String?
 
     var body: some View {
         NavigationStack {
@@ -140,16 +139,11 @@ private struct ResultEntrySheet: View {
                                 student: student,
                                 subject: subject,
                                 initialGrade: grades[subject],
-                                onChange: onChange,
-                                onError: { error = $0 }
+                                onChange: onChange
                             )
                         }
                     } header: {
                         Text("Latest Grades")
-                    } footer: {
-                        if let error {
-                            Text(error).foregroundStyle(.red)
-                        }
                     }
                 }
             }
@@ -169,18 +163,17 @@ private struct GradeRow: View {
     let student: Student
     let subject: ResultSlipSubject
     let onChange: (ResultSlipSubject, String?) -> Void
-    let onError: (String) -> Void
 
     @State private var grade: String
     @State private var isReverting = false
+    @State private var saveFailed = false
+    @State private var isSaving = false
 
     init(student: Student, subject: ResultSlipSubject, initialGrade: String?,
-         onChange: @escaping (ResultSlipSubject, String?) -> Void,
-         onError: @escaping (String) -> Void) {
+         onChange: @escaping (ResultSlipSubject, String?) -> Void) {
         self.student = student
         self.subject = subject
         self.onChange = onChange
-        self.onError = onError
         _grade = State(initialValue: initialGrade ?? "")
     }
 
@@ -195,9 +188,17 @@ private struct GradeRow: View {
                 }
             }
         }
+        .disabled(isSaving)
         .onChange(of: grade) { oldValue, newValue in
             if isReverting { isReverting = false; return }
+            saveFailed = false
+            isSaving = true
             Task { await save(oldValue: oldValue, newValue: newValue) }
+        }
+        if saveFailed {
+            Text("Couldn’t save the \(subject.displayName) grade. Check your connection and select the grade again.")
+                .font(.footnote)
+                .foregroundStyle(.red)
         }
     }
 
@@ -208,6 +209,7 @@ private struct GradeRow: View {
     }
 
     private func save(oldValue: String, newValue: String) async {
+        defer { isSaving = false }
         do {
             if newValue.isEmpty {
                 try await AttendanceService.shared.deleteStudentResult(
@@ -219,7 +221,7 @@ private struct GradeRow: View {
                 onChange(subject, newValue)
             }
         } catch {
-            onError("Couldn't save \(subject.displayName) grade: \(error.localizedDescription)")
+            saveFailed = true
             isReverting = true
             grade = oldValue
         }

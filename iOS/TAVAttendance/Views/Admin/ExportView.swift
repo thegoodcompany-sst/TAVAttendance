@@ -156,17 +156,14 @@ struct ExportView: View {
         className: String
     ) throws -> URL {
         var lines = ["Date,Class,Student,Status,Late Reason,Marked At,Dismissed At"]
+        let timestamp = DateFormatter()
+        timestamp.dateStyle = .short
+        timestamp.timeStyle = .short
         for r in records {
             // QA-04: use the true session date from the joined session, not markedAt.
             let dateStr = r.sessionDate
             let studentName = studentMap[r.studentId] ?? r.studentId.uuidString
-            let markedAtStr: String
-            if let ma = r.markedAt {
-                let tf = DateFormatter(); tf.dateStyle = .short; tf.timeStyle = .short
-                markedAtStr = tf.string(from: ma)
-            } else {
-                markedAtStr = ""
-            }
+            let markedAtStr = r.markedAt.map { timestamp.string(from: $0) } ?? ""
             let row = [
                 dateStr,
                 className,

@@ -16,28 +16,16 @@ struct TutorAssignmentView: View {
     @State private var limitAssignment = false
     @State private var assignedUntil = Calendar.current.date(byAdding: .month, value: 6, to: Date()) ?? Date()
 
-    private var assignedIds: Set<UUID> {
-        Set(assignments.map(\.tutorId))
-    }
-
-    private var assignedTutors: [Profile] {
-        allTutors.filter { assignedIds.contains($0.id) }
-    }
-
-    private var unassignedTutors: [Profile] {
-        let unassigned = allTutors.filter { !assignedIds.contains($0.id) }
-        if searchText.isEmpty { return unassigned }
-        return unassigned.filter { $0.fullName.localizedCaseInsensitiveContains(searchText) }
-    }
-
     var body: some View {
+        let assignedIds = Set(assignments.map(\.tutorId))
+        let assignedTutors = allTutors.filter { assignedIds.contains($0.id) }
         NavigationStack {
             Group {
                 if isLoading {
                     ProgressView("Loading…")
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
                 } else {
-                    assignedList
+                    assignedList(assignedTutors)
                 }
             }
             .navigationTitle("Teachers — \(tavClass.name)")
@@ -53,11 +41,11 @@ struct TutorAssignmentView: View {
                     } label: {
                         Image(systemName: "plus")
                     }
-                    .disabled(unassignedTutors.isEmpty && searchText.isEmpty)
+                    .disabled(assignedTutors.count == allTutors.count && searchText.isEmpty)
                 }
             }
             .sheet(isPresented: $showingAddSheet) {
-                addTutorSheet
+                addTutorSheet(excluding: assignedIds)
             }
             .task { await load() }
         }
@@ -65,7 +53,7 @@ struct TutorAssignmentView: View {
 
     // MARK: - Assigned list
 
-    private var assignedList: some View {
+    private func assignedList(_ assignedTutors: [Profile]) -> some View {
         List {
             if assignedTutors.isEmpty {
                 Section {
@@ -118,8 +106,12 @@ struct TutorAssignmentView: View {
 
     // MARK: - Add tutor sheet
 
-    private var addTutorSheet: some View {
-        NavigationStack {
+    private func addTutorSheet(excluding assignedIds: Set<UUID>) -> some View {
+        let query = searchText
+        let unassignedTutors = allTutors.filter {
+            !assignedIds.contains($0.id) && (query.isEmpty || $0.fullName.localizedCaseInsensitiveContains(query))
+        }
+        return NavigationStack {
             List {
                 Section {
                     Toggle("Set an end date", isOn: $limitAssignment)

@@ -1,49 +1,79 @@
 import SwiftUI
 
 enum ParentDismissalVisibility {
-    static func visible(pushNotificationsEnabled: Bool, dismissals: [Dismissal]) -> [Dismissal] {
-        pushNotificationsEnabled ? AttendanceService.awaitingSafelyHome(dismissals) : []
+    static func visible(
+        pushNotificationsEnabled: Bool,
+        dismissals: [Dismissal],
+        confirmed: Set<UUID> = []
+    ) -> [Dismissal] {
+        guard pushNotificationsEnabled else { return [] }
+        return AttendanceService.awaitingSafelyHome(dismissals).filter { !confirmed.contains($0.id) }
     }
 }
 
-/// PROD-01 — parent-facing home. Gated by the `parent_portal` feature flag:
-/// until an admin enables it, parents see a "being prepared" placeholder instead
-/// of falling through to the tutor class list. When enabled, a parent sees their
-/// linked children and can open each child's attendance history.
-///
-/// Migration 038 removes direct parent access to staff tables and exposes only
-/// explicit safe-column RPCs for this surface.
+// Each request has its own lifetime. Only a successful empty response means no linked children.
+@MainActor @Observable
+final class ParentDashboardRows<Row> {
+    private(set) var rows: [Row]?
+    private(set) var failed = false
+    private var revision = 0
+
+    func load(isCurrent: () -> Bool, fetch: () async throws -> [Row]) async {
+        guard !Task.isCancelled, isCurrent() else { return }
+        revision += 1
+        let request = revision
+        rows = nil
+        failed = false
+        let result = try? await fetch()
+        guard !Task.isCancelled, revision == request, isCurrent() else { return }
+        rows = result
+        failed = result == nil
+    }
+}
+
 struct ParentDashboardView: View {
     @EnvironmentObject private var authManager: AuthManager
     @EnvironmentObject private var featureFlags: FeatureFlagStore
 
-    @State private var children: [Student] = []
-    @State private var isLoading = true
-    @State private var loadFailed = false
+    var body: some View {
+        let owner = featureFlags.isEnabled(.parentPortal) ? authManager.currentProfile?.id : nil
+        ParentDashboardContent(owner: owner)
+            .id(owner)
+    }
+}
+
+private struct ParentDashboardContent: View {
+    let owner: UUID?
+    @EnvironmentObject private var authManager: AuthManager
+    @EnvironmentObject private var featureFlags: FeatureFlagStore
+    @State private var childrenRequest = ParentDashboardRows<Student>()
+    @State private var dismissals = ParentDashboardRows<Dismissal>()
+    @State private var childrenRetry = 0
+    @State private var dismissalsRetry = 0
     @State private var selectedChild: Student?
-    @State private var pendingDismissals: [Dismissal] = []
+    @State private var confirmed = Set<UUID>()
+    @State private var saving = Set<UUID>()
     @State private var error: AppError?
     @AppStorage("biometricUnlockEnabled") private var biometricUnlockEnabled = false
 
     var body: some View {
         NavigationStack {
             Group {
-                if !featureFlags.isEnabled(.parentPortal) {
+                if owner == nil {
                     placeholder
-                } else if isLoading {
+                } else if childrenRequest.failed {
+                    loadError
+                } else if let children = childrenRequest.rows {
+                    childList(children)
+                } else {
                     ProgressView("Loading…")
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
-                } else if loadFailed {
-                    loadError
-                } else {
-                    childList
                 }
             }
             .navigationTitle("My Children")
             .toolbar {
                 ToolbarItem(placement: .topBarTrailing) {
                     Menu {
-                        // ponytail: duplicated toggle (see ClassListView), extract if a third role appears
                         if let name = Biometrics.biometryName() {
                             Button {
                                 Task {
@@ -75,26 +105,40 @@ struct ParentDashboardView: View {
             }
             .errorAlert(error: $error)
         }
-        .task(id: dashboardFeatureState) {
-            // Re-evaluate when either flag changes. Turning push off immediately
-            // clears dismissal state and cancels any in-flight dismissal load.
-            if featureFlags.isEnabled(.parentPortal) {
-                await loadChildren(
-                    includeDismissals: featureFlags.isEnabled(.pushNotifications)
-                )
-            } else {
-                pendingDismissals = []
-                isLoading = false
+        .task(id: childrenRetry) {
+            await childrenRequest.load(isCurrent: currentParent) {
+                try await AttendanceService.shared.fetchParentChildren()
             }
         }
-        .onDisappear {
-            pendingDismissals = []
+        .task(id: DismissalRequest(enabled: featureFlags.isEnabled(.pushNotifications),
+                                   childrenRetry: childrenRetry, retry: dismissalsRetry)) {
+            guard !Task.isCancelled else { return }
+            guard canConfirm() else {
+                dismissals = ParentDashboardRows()
+                return
+            }
+            await dismissals.load(isCurrent: canConfirm) {
+                try await AttendanceService.shared.fetchTodayDismissals()
+            }
         }
     }
 
-    private var dashboardFeatureState: Int {
-        (featureFlags.isEnabled(.parentPortal) ? 2 : 0)
-            + (featureFlags.isEnabled(.pushNotifications) ? 1 : 0)
+    private struct DismissalRequest: Equatable {
+        let enabled: Bool
+        let childrenRetry: Int
+        let retry: Int
+    }
+
+    private func currentParent() -> Bool {
+        guard let owner else { return false }
+        return authManager.currentProfile?.role == "parent"
+            && authManager.currentProfile?.id == owner
+            && AttendanceService.shared.currentUserId == owner
+            && featureFlags.isEnabled(.parentPortal)
+    }
+
+    private func canConfirm() -> Bool {
+        currentParent() && featureFlags.isEnabled(.pushNotifications)
     }
 
     private var placeholder: some View {
@@ -113,17 +157,11 @@ struct ParentDashboardView: View {
         } description: {
             Text("We couldn't load your children's information. Please check your connection and try again.")
         } actions: {
-            Button("Retry") {
-                Task {
-                    await loadChildren(
-                        includeDismissals: featureFlags.isEnabled(.pushNotifications)
-                    )
-                }
-            }
+            Button("Retry") { childrenRetry += 1 }
         }
     }
 
-    private var childList: some View {
+    private func childList(_ children: [Student]) -> some View {
         Group {
             if children.isEmpty {
                 ContentUnavailableView(
@@ -134,8 +172,23 @@ struct ParentDashboardView: View {
             } else {
                 List {
                     if featureFlags.isEnabled(.pushNotifications) {
-                        ForEach(pendingDismissals) { dismissal in
-                            safelyHomeCard(dismissal)
+                        if dismissals.failed {
+                            HStack {
+                                Text("Couldn’t load today’s dismissals.")
+                                Spacer()
+                                Button("Retry") { dismissalsRetry += 1 }
+                            }
+                        } else if let rows = dismissals.rows {
+                            let pending = ParentDismissalVisibility.visible(
+                                pushNotificationsEnabled: featureFlags.isEnabled(.pushNotifications),
+                                dismissals: rows,
+                                confirmed: confirmed
+                            )
+                            ForEach(pending) { dismissal in
+                                safelyHomeCard(dismissal, children: children)
+                            }
+                        } else {
+                            ProgressView("Loading dismissals…")
                         }
                     }
                     ForEach(children) { child in
@@ -157,7 +210,7 @@ struct ParentDashboardView: View {
         }
     }
 
-    private func safelyHomeCard(_ dismissal: Dismissal) -> some View {
+    private func safelyHomeCard(_ dismissal: Dismissal, children: [Student]) -> some View {
         let name = children.first { $0.id == dismissal.studentId }?.fullName ?? String(localized: "Your child")
         return VStack(alignment: .leading, spacing: 12) {
             if let at = dismissal.dismissedAt {
@@ -169,53 +222,24 @@ struct ParentDashboardView: View {
                 Task { await markSafelyHome(dismissal) }
             }
             .buttonStyle(.borderedProminent)
+            .disabled(saving.contains(dismissal.id))
         }
         .padding(.vertical, 4)
         .listRowBackground(Color.accentColor.opacity(0.1))
     }
 
     private func markSafelyHome(_ dismissal: Dismissal) async {
-        guard featureFlags.isEnabled(.pushNotifications) else {
-            pendingDismissals = []
-            return
-        }
+        guard !Task.isCancelled, canConfirm(), !confirmed.contains(dismissal.id),
+              saving.insert(dismissal.id).inserted else { return }
+        defer { saving.remove(dismissal.id) }
         do {
             try await AttendanceService.shared.markSafelyHome(dismissalId: dismissal.id)
-            pendingDismissals.removeAll { $0.id == dismissal.id }
+            guard !Task.isCancelled, canConfirm() else { return }
+            // A refresh may have read the row before this once-only confirmation.
+            confirmed.insert(dismissal.id)
         } catch {
+            guard !Task.isCancelled, canConfirm() else { return }
             self.error = AppError("Couldn't confirm safely home. Please try again.", underlyingError: error)
         }
-    }
-
-    private func loadChildren(includeDismissals: Bool) async {
-        isLoading = true
-        loadFailed = false
-        // Do not retain dismissals from an earlier enabled state while refreshing.
-        pendingDismissals = []
-        do {
-            let loadedChildren = try await AttendanceService.shared.fetchParentChildren()
-            guard !Task.isCancelled else { return }
-            children = loadedChildren
-        } catch {
-            guard !Task.isCancelled else { return }
-            loadFailed = true
-        }
-        if includeDismissals {
-            // Safely-home is best-effort decoration; a failure here must not hide
-            // the children list. Re-check both cancellation and the live flag so a
-            // stale request cannot repopulate state after the feature is disabled.
-            let dismissals = (try? await AttendanceService.shared.fetchTodayDismissals()) ?? []
-            guard !Task.isCancelled,
-                  featureFlags.isEnabled(.parentPortal),
-                  featureFlags.isEnabled(.pushNotifications) else {
-                pendingDismissals = []
-                return
-            }
-            pendingDismissals = ParentDismissalVisibility.visible(
-                pushNotificationsEnabled: true,
-                dismissals: dismissals
-            )
-        }
-        isLoading = false
     }
 }

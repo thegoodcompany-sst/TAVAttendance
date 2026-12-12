@@ -73,11 +73,22 @@ struct SyncAttendancePayload: Encodable {
 extension AttendanceService {
     // MARK: - Sessions
 
+    private static let sessionColumns = "id, class_id, session_date, topic, notes, started_at, ended_at, sub_tutor_id"
+
     func fetchSessions(for classId: UUID) async throws -> [Session] {
         if DemoMode.isActive { return DemoStore.shared.fetchSessions(for: classId) }
-        return try await db.from("sessions").select()
+        return try await db.from("sessions")
+            .select(Self.sessionColumns)
             .eq("class_id", value: classId).order("session_date", ascending: false)
             .execute().value
+    }
+
+    private func fetchSession(_ session: Session) async throws -> Session {
+        if DemoMode.isActive { return try DemoStore.shared.fetchSession(id: session.id) }
+        return try await db.from("sessions").select(Self.sessionColumns)
+            .eq("id", value: session.id).eq("class_id", value: session.classId)
+            .eq("session_date", value: session.sessionDate)
+            .single().execute().value
     }
 
     func getOrCreateTodaySession(classId: UUID) async throws -> Session {
@@ -91,22 +102,101 @@ extension AttendanceService {
         ).execute().value
     }
 
-    /// Sets started_at = NOW(). Call only when the session has not yet been started.
-    func startSession(id: UUID) async throws {
+    private func startSession(id: UUID) async throws -> Session {
         if DemoMode.isActive { return try DemoStore.shared.startSession(id: id) }
-        try await db.rpc("set_session_lifecycle", params: [
+        return try await db.rpc("set_session_lifecycle", params: [
             "p_session_id": id.uuidString,
             "p_action": "start",
-        ]).execute()
+        ]).execute().value
     }
 
-    /// Sets ended_at = NOW(). Does not affect started_at or attendance records.
-    func endSession(id: UUID) async throws {
+    @MainActor
+    @discardableResult
+    func endSession(id: UUID, ownerUserId: UUID) async throws -> Session {
+        try Task.checkCancellation()
+        guard currentUserId == ownerUserId else { throw SessionError.unavailable }
+        try PendingAttendanceStore.shared.checkSessionEnd(ownerUserId: ownerUserId, sessionId: id)
         if DemoMode.isActive { return try DemoStore.shared.endSession(id: id) }
-        try await db.rpc("set_session_lifecycle", params: [
+        guard let client = SupabaseManager.shared.sessionClient(ownerUserId: ownerUserId) else {
+            throw SessionError.unavailable
+        }
+        return try await client.rpc("set_session_lifecycle", params: [
             "p_session_id": id.uuidString,
             "p_action": "end",
-        ]).execute()
+        ]).execute().value
+    }
+
+    enum TodaySessionAction {
+        case start(Session?)
+        case open(Session)
+        case end(Session)
+    }
+
+    enum SessionError: Error { case unavailable }
+
+    func performSessionAction(
+        _ action: TodaySessionAction, for cls: TAVClass, ownerUserId: UUID
+    ) async throws -> Session {
+        let day = Self.ymdFormatter.string(from: Date())
+        func validate(_ session: Session, matching id: UUID? = nil) throws {
+            guard id == nil || id == session.id, session.classId == cls.id, session.sessionDate == day,
+                  day == Self.ymdFormatter.string(from: Date()), currentUserId == ownerUserId else {
+                throw SessionError.unavailable
+            }
+        }
+        func end(_ session: Session) async throws -> Session {
+            let ended = try await endSession(id: session.id, ownerUserId: ownerUserId)
+            try validate(ended, matching: session.id)
+            guard ended.startedAt != nil, ended.endedAt != nil else { throw SessionError.unavailable }
+            return ended
+        }
+        guard cls.isActive, cls.canOperateTodaySession == true, currentUserId == ownerUserId else {
+            throw SessionError.unavailable
+        }
+
+        switch action {
+        case .start(let existing):
+            // The kiosk can pre-create today's row. The lifecycle RPC still locks
+            // it and verifies the caller, Singapore date and ended state.
+            let target: Session
+            if let existing, existing.classId == cls.id, existing.sessionDate == day {
+                target = existing
+            } else {
+                target = try await getOrCreateTodaySession(classId: cls.id)
+            }
+            try validate(target)
+            guard target.endedAt == nil else { throw SessionError.unavailable }
+            let fresh = try await startSession(id: target.id)
+            try validate(fresh, matching: target.id)
+            guard fresh.startedAt != nil, fresh.endedAt == nil else { throw SessionError.unavailable }
+            if Self.shouldAutoEnd(fresh, for: cls) { return try await end(fresh) }
+            return fresh
+        case .open(let selected):
+            try validate(selected)
+            let fresh = try await fetchSession(selected)
+            try validate(fresh, matching: selected.id)
+            guard fresh.startedAt != nil, selected.endedAt == nil || fresh.endedAt != nil else {
+                throw SessionError.unavailable
+            }
+            return fresh
+        case .end(let selected):
+            try validate(selected)
+            guard selected.startedAt != nil else { throw SessionError.unavailable }
+            return try await end(selected)
+        }
+    }
+
+    static func shouldAutoEnd(_ session: Session, for cls: TAVClass, now: Date = Date()) -> Bool {
+        guard cls.isActive, cls.canOperateTodaySession == true, session.classId == cls.id,
+              session.sessionDate == ymdFormatter.string(from: now), session.endedAt == nil,
+              let startedAt = session.startedAt, let schedule = cls.scheduleTime else { return false }
+        let parts = schedule.split(separator: ":")
+        guard parts.count >= 2, let hour = Int(parts[0]), let minute = Int(parts[1]),
+              let start = singaporeCalendar.date(bySettingHour: hour, minute: minute, second: 0, of: now)
+        else { return false }
+        let end = start.addingTimeInterval(TimeInterval(cls.durationMinutes * 60))
+        // A makeup class started after its normal end time stays open.
+        return startedAt < end && now > end
     }
 
     /// Saves the tutor's free-text note on a session (flag `session_notes`).
@@ -353,15 +443,20 @@ extension AttendanceService {
 
     // MARK: - Punctuality (#8)
 
-    func fetchClassPunctuality(classId: UUID, from: Date, to: Date) async throws -> PunctualitySummary {
-        if DemoMode.isActive { return DemoStore.shared.fetchClassPunctuality(classId: classId, from: from, to: to) }
-        let iso = ISO8601DateFormatter()
-        iso.formatOptions = [.withFullDate]
+    static func punctualityDates(through today: Date) -> ClosedRange<String> {
+        // class_punctuality includes both endpoints, so today counts as day 30.
+        let first = singaporeCalendar.date(byAdding: .day, value: -29, to: today) ?? today
+        return ymdFormatter.string(from: first)...ymdFormatter.string(from: today)
+    }
+
+    func fetchClassPunctuality(classId: UUID) async throws -> PunctualitySummary {
+        let dates = Self.punctualityDates(through: Date())
+        if DemoMode.isActive { return DemoStore.shared.fetchClassPunctuality(classId: classId, dates: dates) }
         let rows: [PunctualitySummary] = try await db
             .rpc("class_punctuality", params: [
                 "p_class_id": classId.uuidString,
-                "p_from": iso.string(from: from),
-                "p_to": iso.string(from: to)
+                "p_from": dates.lowerBound,
+                "p_to": dates.upperBound
             ])
             .execute().value
         return rows.first ?? PunctualitySummary(

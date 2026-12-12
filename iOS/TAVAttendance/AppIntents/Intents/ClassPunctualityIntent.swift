@@ -29,10 +29,7 @@ struct ClassPunctualityIntent: AppIntent {
             )
         }
 
-        let to = Date()
-        let from = Calendar.current.date(byAdding: .day, value: -30, to: to) ?? to
-        let summary = try await AttendanceService.shared.fetchClassPunctuality(
-            classId: targetClass.id, from: from, to: to)
+        let summary = try await AttendanceService.shared.fetchClassPunctuality(classId: targetClass.id)
 
         guard summary.totalCount > 0 else {
             return .result(dialog: "\(targetClass.name) has no attendance records in the last 30 days.")

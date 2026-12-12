@@ -15,9 +15,14 @@ final class AdaptiveLoginTests: XCTestCase {
         XCUIDevice.shared.orientation = .portrait
     }
 
-    func testLandscapeCanReachSignInAndPrivacySheet() {
+    private func launch(demo: Bool = false) {
+        app.launchArguments += ["-tava.demoMode.active", demo ? "YES" : "NO"]
         app.launch()
-        XCTAssertTrue(app.textFields["you@example.com"].waitForExistence(timeout: 10),
+    }
+
+    func testLandscapeCanReachSignInAndPrivacySheet() {
+        launch()
+        XCTAssertTrue(app.textFields["login.email"].waitForExistence(timeout: 10),
                       "Run layout tests on a signed-out simulator.")
         XCUIDevice.shared.orientation = .landscapeLeft
         reveal(app.buttons["Privacy Notice"])
@@ -30,18 +35,19 @@ final class AdaptiveLoginTests: XCTestCase {
     }
 
     func testEmailSurvivesRotationWithKeyboard() {
-        app.launch()
-        let email = app.textFields["you@example.com"]
+        launch()
+        let email = app.textFields["login.email"]
         XCTAssertTrue(email.waitForExistence(timeout: 10))
         email.tap()
         email.typeText("layout-check@example.invalid")
         XCUIDevice.shared.orientation = .landscapeRight
         XCTAssertEqual(email.value as? String, "layout-check@example.invalid")
         email.typeText("\n")
-        let passwordField = app.secureTextFields["Password"]
+        let passwordField = app.secureTextFields["login.password"]
+        XCTAssertTrue(passwordField.waitForExistence(timeout: 5))
         passwordField.typeText("layout-only")
-        passwordField.typeText("\n")
         XCUIDevice.shared.orientation = .portrait
+        if app.keyboards.firstMatch.exists { app.swipeDown() }
         XCTAssertEqual(email.value as? String, "layout-check@example.invalid")
         reveal(app.buttons["Sign In"])
         XCTAssertTrue(app.buttons["Sign In"].isEnabled)
@@ -50,16 +56,15 @@ final class AdaptiveLoginTests: XCTestCase {
     func testAccessibilityTextCanReachPrivacy() {
         app.launchArguments += ["-UIPreferredContentSizeCategoryName",
                                 "UICTContentSizeCategoryAccessibilityXXXL"]
-        app.launch()
-        XCTAssertTrue(app.textFields["you@example.com"].waitForExistence(timeout: 10))
+        launch()
+        XCTAssertTrue(app.textFields["login.email"].waitForExistence(timeout: 10))
         reveal(app.buttons["Privacy Notice"])
         app.buttons["Privacy Notice"].tap()
         XCTAssertTrue(app.buttons["Done"].waitForExistence(timeout: 10))
     }
 
     func testDemoKioskUnlocksWithAnyPINAfterTappingLock() {
-        app.launchArguments += ["-tava.demoMode.active", "YES"]
-        app.launch()
+        launch(demo: true)
         let signIn = app.buttons["Sign-In"]
         XCTAssertTrue(signIn.waitForExistence(timeout: 15))
         signIn.tap()
@@ -71,20 +76,24 @@ final class AdaptiveLoginTests: XCTestCase {
         XCTAssertTrue(unlock.waitForExistence(timeout: 5))
         unlock.tap()
         for digit in ["0", "8", "5", "3"] { app.buttons[digit].tap() }
-        XCTAssertTrue(app.staticTexts["ADMIN"].waitForExistence(timeout: 5))
+        let adminMode = app.staticTexts["kiosk.admin"]
+        XCTAssertTrue(adminMode.waitForExistence(timeout: 5))
+        let actions = app.buttons["Kiosk actions"]
+        if actions.exists { actions.tap() }
+        XCTAssertTrue(app.buttons["Kiosk Settings"].waitForExistence(timeout: 5))
         app.buttons["Kiosk Settings"].tap()
         XCTAssertTrue(app.buttons["Lock Kiosk Now"].waitForExistence(timeout: 5))
         app.buttons["Lock Kiosk Now"].tap()
         XCTAssertTrue(unlock.waitForExistence(timeout: 5))
         unlock.tap()
         for digit in ["9", "8", "7", "6"] { app.buttons[digit].tap() }
-        XCTAssertTrue(app.staticTexts["ADMIN"].waitForExistence(timeout: 5))
+        XCTAssertTrue(adminMode.waitForExistence(timeout: 5))
     }
 
     private func reveal(_ element: XCUIElement, file: StaticString = #filePath, line: UInt = #line) {
         for _ in 0..<8 {
             if element.isHittable && app.windows.firstMatch.frame.contains(element.frame) { return }
-            app.scrollViews.firstMatch.swipeUp()
+            app.swipeUp()
         }
         XCTAssertTrue(element.isHittable, "Control must remain reachable by scrolling", file: file, line: line)
         XCTAssertTrue(app.windows.firstMatch.frame.contains(element.frame), file: file, line: line)

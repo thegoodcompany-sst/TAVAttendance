@@ -45,10 +45,45 @@ extension AttendanceService {
     func fetchStaffResultSlips(studentId: UUID) async throws -> [ResultSlip] {
         if DemoMode.isActive { return DemoStore.shared.fetchResultSlips(studentId: studentId) }
         return try await db.from("result_slips")
-            .select()
+            .select(Self.staffResultSlipColumns)
             .eq("student_id", value: studentId)
             .order("uploaded_at", ascending: false)
             .execute().value
+    }
+
+    private static let staffResultSlipColumns =
+        "id, student_id, exam_name, exam_date, subject, score, max_score, uploaded_at, acknowledged_at"
+
+    func submitStaffResultSlip(
+        studentId: UUID, examName: String?, examDate: String, subject: String,
+        score: Double?, maxScore: Double?
+    ) async throws -> ResultSlip {
+        if DemoMode.isActive {
+            return DemoStore.shared.createResultSlip(
+                studentId: studentId, examName: examName, examDate: examDate,
+                subject: subject, score: score, maxScore: maxScore)
+        }
+        struct SlipMetadataInsert: Encodable {
+            let studentId: UUID
+            let examName: String?
+            let examDate: String
+            let subject: String
+            let score: Double?
+            let maxScore: Double?
+
+            enum CodingKeys: String, CodingKey {
+                case studentId = "student_id"
+                case examName  = "exam_name"
+                case examDate  = "exam_date"
+                case subject, score
+                case maxScore  = "max_score"
+            }
+        }
+        let insert = SlipMetadataInsert(
+            studentId: studentId, examName: examName, examDate: examDate,
+            subject: subject, score: score, maxScore: maxScore)
+        return try await db.from("result_slips").insert(insert)
+            .select(Self.staffResultSlipColumns).single().execute().value
     }
 
     /// Parent-only text result submission; the server derives uploaded_by from auth.uid().

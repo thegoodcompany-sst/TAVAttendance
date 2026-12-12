@@ -14,9 +14,11 @@ struct KioskCard: View {
 
     @State private var showLateReason = false
     @State private var showLateReasonAlert = false
+    // A refresh while a prompt is open must not change which revision the operator confirms.
+    @State private var pendingAction: ((GlobalKioskView.KioskAction) -> Void)?
     @State private var showMarkPresentConfirm = false
-    @State private var showAbsentSignInConfirm = false   // UX-04
-    @State private var photoURL: URL? = nil               // PROD-04
+    @State private var showAbsentSignInConfirm = false
+    @State private var photo: (path: String, url: URL)?
 
     private static let timeFormatter: DateFormatter = {
         let f = DateFormatter(); f.timeStyle = .short; f.dateStyle = .none; return f
@@ -67,159 +69,204 @@ struct KioskCard: View {
     }
 
     private var canTap: Bool {
-        if isSelectionMode { return true }
-        guard !entry.isDismissed else { return false }
-        // UX-04: absent cards are tappable for students too, to raise an "Are you
-        // here?" confirmation (an escape hatch from an accidental absent mark).
+        if isSelectionMode {
+            return isAdminMode && (isSelected || !entry.hasEndedSession || (entry.isAttending && !entry.isDismissed))
+        }
+        guard !entry.isDismissed, !entry.hasEndedSession else { return false }
+        // Students can tap an absence to see how to ask staff for help.
         return entry.status == nil || entry.status == .absent ||
             (isAdminMode && entry.status == .late)
     }
 
+    private var showsStaffActions: Bool {
+        isAdminMode && !isSelectionMode && !isPending &&
+            (!entry.hasEndedSession || entry.isDismissed || entry.isAttending)
+    }
+
     var body: some View {
-        Button {
-            if isSelectionMode {
-                onToggleSelection()
-                return
-            }
-            if entry.status == nil {
-                onAction(.signIn)
-            } else if entry.status == .absent && !isAdminMode {
-                showAbsentSignInConfirm = true   // UX-04
-            } else if isAdminMode && entry.status != .present {
-                showMarkPresentConfirm = true
-            }
-        } label: {
-            ZStack {
-                RoundedRectangle(cornerRadius: 16)
-                    .fill(isSelected ? Color.accentColor.opacity(0.08) : Color(.secondarySystemGroupedBackground))
-                    .shadow(color: .black.opacity(0.06), radius: 4, x: 0, y: 2)
-                    .overlay(
-                        RoundedRectangle(cornerRadius: 16)
-                            .strokeBorder(isSelected ? Color.accentColor : Color.clear, lineWidth: 2)
-                    )
-                    .overlay(alignment: .topTrailing) {
-                        if isSelectionMode {
-                            Image(systemName: isSelected ? "checkmark.circle.fill" : "circle")
-                                .font(.system(size: 20, weight: .medium))
-                                .foregroundStyle(isSelected ? Color.accentColor : Color(.tertiaryLabel))
-                                .padding(10)
-                        }
-                    }
-
-                if isPending {
-                    ProgressView().controlSize(.large)
-                } else {
-                    VStack(spacing: 8) {
-                        if showPhoto, entry.avatarUrl != nil {
-                            avatarView   // PROD-04
-                        } else {
-                            Image(systemName: statusIcon)
-                                .font(.system(size: 32, weight: .medium))
-                                .foregroundStyle(statusColor)
-                                .accessibilityLabel(statusLabel)
-                        }
-
-                        Text(entry.fullName)
-                            .font(.system(size: 15, weight: .semibold))
-                            .foregroundStyle(.primary)
-                            .multilineTextAlignment(.center)
-                            .lineLimit(2)
-                            .minimumScaleFactor(0.8)
-
-                        // A11Y-02: always show a text status label so colour/icon
-                        // isn't the only signal.
-                        VStack(spacing: 2) {
-                                Text(statusLabel)
-                                    .font(.caption.weight(.semibold))
-                                    .foregroundStyle(statusColor)
-                                if let secondary = underlyingStatusLabel {
-                                    Text(secondary)
-                                        .font(.caption2)
-                                        .foregroundStyle(.secondary)
-                                }
-                                if !entry.isDismissed, let status = entry.status {
-                                    if let t = entry.markedAt {
-                                        Text(Self.timeFormatter.string(from: t))
-                                            .font(.caption2)
-                                            .foregroundStyle(.secondary)
-                                            .accessibilityHidden(true)
-                                    }
-                                    if isAdminMode && status != .present {
-                                        Text("Tap to change…")
-                                            .font(.caption2.italic())
-                                            .foregroundStyle(.secondary)
-                                            .padding(.top, 1)
-                                    }
-                                }
-                                if isAdminMode, let reason = entry.lateReason, !entry.isDismissed {
-                                    Button {
-                                        showLateReasonAlert = true
-                                    } label: {
-                                        Image(systemName: "info.circle.fill")
-                                            .font(.caption)
-                                            .foregroundStyle(.orange.opacity(0.8))
-                                    }
-                                    .buttonStyle(.plain)
-                                    .padding(.top, 1)
-                                    .alert("Late Reason", isPresented: $showLateReasonAlert) {
-                                        Button("OK", role: .cancel) {}
-                                    } message: {
-                                        Text(reason)
-                                    }
-                                }
-                        }
-                    }
+        VStack(spacing: 0) {
+            Button(action: performPrimaryAction) {
+                cardContent
                     .padding(.horizontal, 10)
                     .padding(.vertical, 16)
+                    .frame(maxWidth: .infinity, minHeight: 140)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .disabled(isPending || !canTap)
+            .accessibilityAddTraits(isSelected ? .isSelected : [])
+
+            if isAdminMode, !isSelectionMode, !isPending, !entry.isDismissed, let reason = entry.lateReason {
+                Divider()
+                Button {
+                    showLateReasonAlert = true
+                } label: {
+                    Label("Late Reason", systemImage: "info.circle")
+                        .font(.subheadline)
+                        .padding(.horizontal, 8)
+                        .frame(maxWidth: .infinity, minHeight: 44)
+                        .contentShape(Rectangle())
+                }
+                .accessibilityLabel("Late reason for \(entry.fullName)")
+                .alert("Late Reason", isPresented: $showLateReasonAlert) {
+                    Button("OK", role: .cancel) {}
+                } message: {
+                    Text(reason)
                 }
             }
-            .frame(minHeight: 140)
-            .scaleEffect(isPending ? 0.96 : 1.0)
-            .animation(.spring(response: 0.25), value: isPending)
         }
-        .buttonStyle(.plain)
-        .disabled(isPending || !canTap)
+        .background {
+            RoundedRectangle(cornerRadius: 16)
+                .fill(isSelected ? Color.accentColor.opacity(0.08) : Color(.secondarySystemGroupedBackground))
+                .shadow(color: .black.opacity(0.06), radius: 4, x: 0, y: 2)
+        }
+        .overlay {
+            RoundedRectangle(cornerRadius: 16)
+                .strokeBorder(isSelected ? Color.accentColor : Color.clear, lineWidth: 2)
+                .allowsHitTesting(false)
+        }
+        .contextMenu {
+            if showsStaffActions { contextMenuContent }
+        }
+        .overlay(alignment: .topTrailing) {
+            if isSelectionMode && canTap {
+                Image(systemName: isSelected ? "checkmark.circle.fill" : "circle")
+                    .font(.title3.weight(.medium))
+                    .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
+                    .foregroundStyle(isSelected ? Color.accentColor : Color(.tertiaryLabel))
+                    .frame(width: 44, height: 44)
+                    .allowsHitTesting(false)
+                    .accessibilityHidden(true)
+            } else if showsStaffActions {
+                Menu {
+                    contextMenuContent
+                } label: {
+                    Image(systemName: "ellipsis.circle")
+                        .font(.title3)
+                        .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
+                        .frame(width: 44, height: 44)
+                        .contentShape(Rectangle())
+                }
+                .accessibilityLabel("Attendance actions for \(entry.fullName)")
+            }
+        }
+        .scaleEffect(isPending ? 0.96 : 1.0)
+        .animation(.spring(response: 0.25), value: isPending)
         .animation(.spring(response: 0.3), value: entry.status)
         .animation(.spring(response: 0.3), value: entry.isDismissed)
         .animation(.spring(response: 0.2), value: isSelected)
-        .contextMenu {
-            if isAdminMode && !isSelectionMode { contextMenuContent }
+        .onChange(of: isAdminMode) { _, isAdmin in
+            guard !isAdmin else { return }
+            showLateReasonAlert = false
+            showLateReason = false
+            showMarkPresentConfirm = false
+            pendingAction = nil
         }
         .confirmationDialog(
             "Mark \(entry.fullName) as On Time?",
             isPresented: $showMarkPresentConfirm,
             titleVisibility: .visible
         ) {
-            Button("Mark as On Time") { onAction(.markPresent) }
-            Button("Cancel", role: .cancel) {}
+            Button("Mark as On Time") {
+                pendingAction?(.markPresent)
+                pendingAction = nil
+            }
+            Button("Cancel", role: .cancel) { pendingAction = nil }
         } message: {
             Text("This will override their current status.")
         }
-        .sheet(isPresented: $showLateReason) {
-            LateReasonSheet { reason in
-                onAction(.addLateReason(reason))
+        .sheet(isPresented: $showLateReason, onDismiss: { pendingAction = nil }) {
+            LateReasonSheet(existing: entry.lateReason) { reason in
+                pendingAction?(.addLateReason(reason))
                 showLateReason = false
             } onCancel: {
                 showLateReason = false
             }
         }
         .alert("Marked Absent", isPresented: $showAbsentSignInConfirm) {
-            // UX-04 escape hatch — but "Absent" is a hard admin mark that a student
-            // must NOT be able to undo themselves (see CLAUDE.md). So this is purely
-            // informational: it explains the state and routes the student to a teacher,
-            // who can override via admin mode. No attendance change happens here.
+            // Only staff can reverse an absence.
             Button("OK", role: .cancel) {}
         } message: {
             Text("\(entry.fullName) is marked Absent. Please ask a teacher to sign you in.")
         }
     }
 
-    // PROD-04: student photo with a small status badge, loaded via a signed URL.
+    private func performPrimaryAction() {
+        if isSelectionMode {
+            onToggleSelection()
+        } else if entry.status == nil {
+            onAction(.signIn)
+        } else if entry.status == .absent && !isAdminMode {
+            showAbsentSignInConfirm = true
+        } else if isAdminMode && entry.status != .present {
+            pendingAction = onAction
+            showMarkPresentConfirm = true
+        }
+    }
+
+    @ViewBuilder
+    private var cardContent: some View {
+        if isPending {
+            ProgressView()
+                .controlSize(.large)
+                .accessibilityLabel("Updating attendance for \(entry.fullName)")
+        } else {
+            VStack(spacing: 8) {
+                if showPhoto, entry.avatarUrl != nil {
+                    avatarView
+                } else {
+                    Image(systemName: statusIcon)
+                        .font(.largeTitle.weight(.medium))
+                        .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
+                        .foregroundStyle(statusColor)
+                        .accessibilityHidden(true)
+                }
+
+                Text(entry.fullName)
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(.primary)
+                    .fixedSize(horizontal: false, vertical: true)
+
+                VStack(spacing: 2) {
+                    Text(statusLabel)
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(statusColor)
+                    if let secondary = underlyingStatusLabel {
+                        Text(secondary)
+                            .font(.caption2)
+                            .foregroundStyle(.secondary)
+                    }
+                    if !entry.isDismissed, let status = entry.status {
+                        if let t = entry.markedAt {
+                            Text(Self.timeFormatter.string(from: t))
+                                .font(.caption2)
+                                .foregroundStyle(.secondary)
+                        }
+                        if isAdminMode && !isSelectionMode && !entry.hasEndedSession && status != .present {
+                            Text("Tap to change…")
+                                .font(.caption2.italic())
+                                .foregroundStyle(.secondary)
+                                .padding(.top, 1)
+                        }
+                    }
+                    if let notice = entry.signInClosedNotice {
+                        Label(notice, systemImage: "lock.fill")
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                }
+            }
+            .lineLimit(nil)
+            .multilineTextAlignment(.center)
+        }
+    }
+
     private var avatarView: some View {
         ZStack(alignment: .bottomTrailing) {
             Group {
-                if let url = photoURL {
-                    AsyncImage(url: url) { img in
+                if let photo, photo.path == entry.avatarUrl {
+                    AsyncImage(url: photo.url) { img in
                         img.resizable().scaledToFill()
                     } placeholder: {
                         Color(.systemGray5)
@@ -237,17 +284,32 @@ struct KioskCard: View {
                 .padding(3)
                 .background(Circle().fill(Color(.secondarySystemGroupedBackground)))
         }
-        .accessibilityLabel(statusLabel)
-        .task {
-            if photoURL == nil, let path = entry.avatarUrl {
-                photoURL = try? await AttendanceService.shared.signedStudentPhotoURL(path: path)
-            }
+        .accessibilityHidden(true)
+        .task(id: entry.avatarUrl) {
+            guard let path = entry.avatarUrl, photo?.path != path else { return }
+            photo = nil
+            guard let url = try? await AttendanceService.shared.signedStudentPhotoURL(path: path),
+                  !Task.isCancelled else { return }
+            photo = (path, url)
         }
     }
 
     @ViewBuilder
     private var contextMenuContent: some View {
-        if !entry.isDismissed {
+        if entry.isDismissed {
+            Button {
+                onAction(.undoDismissal)
+            } label: {
+                Label("Undo Dismissal", systemImage: "arrow.uturn.left")
+            }
+        } else if entry.isAttending {
+            Button {
+                onAction(.markDismissed)
+            } label: {
+                Label("Mark as Dismissed", systemImage: "figure.walk.departure")
+            }
+        }
+        if !entry.isDismissed && !entry.hasEndedSession {
             if entry.status != .late && entry.status != .absent {
                 Button {
                     onAction(.markLate)
@@ -263,15 +325,9 @@ struct KioskCard: View {
                 }
             }
             if isAdminMode {
-                if (entry.status == .present || entry.status == .late) && !entry.isDismissed {
-                    Button {
-                        onAction(.markDismissed)
-                    } label: {
-                        Label("Mark as Dismissed", systemImage: "figure.walk.departure")
-                    }
-                }
                 if entry.status == .late {
                     Button {
+                        pendingAction = onAction
                         showLateReason = true
                     } label: {
                         Label(entry.lateReason == nil ? "Add Late Reason…" : "Edit Late Reason…", systemImage: "pencil")
@@ -304,82 +360,58 @@ struct KioskCard: View {
                     Label("Mark as Absent", systemImage: "person.slash")
                 }
             }
-        } else if isAdminMode {
-            Button {
-                onAction(.undoDismissal)
-            } label: {
-                Label("Undo Dismissal", systemImage: "arrow.uturn.left")
-            }
         }
     }
 }
 
-// MARK: - Late reason sheet
+private struct LateReasonSheet: View {
+    private static let presets = ["Traffic", "Bus delay", "Overslept", "Sick", "Family"]
 
-struct LateReasonSheet: View {
+    @State private var preset: String?
+    @State private var customReason: String
     let onSave: (String) -> Void
     let onCancel: () -> Void
 
-    private let presets = ["Traffic", "Bus delay", "Overslept", "Sick", "Family", "Other"]
-    @State private var selected: String? = nil
-    @State private var freeText = ""
+    init(existing: String?, onSave: @escaping (String) -> Void, onCancel: @escaping () -> Void) {
+        let reason = existing?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let isPreset = Self.presets.contains(reason)
+        _preset = State(initialValue: isPreset ? reason : nil)
+        _customReason = State(initialValue: isPreset ? "" : reason)
+        self.onSave = onSave
+        self.onCancel = onCancel
+    }
 
-    private var isOther: Bool { selected == "Other" }
-    private var effectiveText: String { isOther ? freeText : (selected ?? freeText) }
-    private var canSave: Bool { !effectiveText.trimmingCharacters(in: .whitespaces).isEmpty }
+    private var reason: String {
+        preset ?? customReason.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
 
     var body: some View {
         NavigationStack {
-            VStack(alignment: .leading, spacing: 20) {
-                Text("Select a reason or enter your own.")
-                    .font(.subheadline)
-                    .foregroundStyle(.secondary)
-                    .padding(.horizontal)
-
-                let columns = [GridItem(.adaptive(minimum: 100), spacing: 10)]
-                LazyVGrid(columns: columns, spacing: 10) {
-                    ForEach(presets, id: \.self) { preset in
-                        Button {
-                            selected = preset
-                            if preset != "Other" { freeText = "" }
-                        } label: {
-                            Text(preset)
-                                .font(.subheadline.weight(.medium))
-                                .padding(.horizontal, 14)
-                                .padding(.vertical, 8)
-                                .frame(maxWidth: .infinity)
-                                .background(selected == preset ? Color.accentColor : Color(.systemGray5), in: Capsule())
-                                .foregroundStyle(selected == preset ? Color.white : Color.primary)
-                        }
-                        .buttonStyle(.plain)
+            Form {
+                Picker("Reason", selection: $preset) {
+                    ForEach(Self.presets, id: \.self) { value in
+                        Text(value).tag(Optional(value))
                     }
+                    Text("Other").tag(nil as String?)
                 }
-                .padding(.horizontal)
-
-                if isOther || selected == nil {
-                    TextField("Enter reason…", text: $freeText, axis: .vertical)
-                        .textFieldStyle(.roundedBorder)
-                        .lineLimit(3)
-                        .padding(.horizontal)
+                if preset == nil {
+                    TextField("Enter reason", text: $customReason, axis: .vertical)
+                        .lineLimit(2...5)
                 }
-
-                Spacer()
             }
-            .padding(.top, 16)
+            .scrollDismissesKeyboard(.interactively)
             .navigationTitle("Late Reason")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
-                    Button("Cancel") { onCancel() }
+                    Button("Cancel", action: onCancel)
                 }
                 ToolbarItem(placement: .confirmationAction) {
-                    Button("Save") {
-                        onSave(effectiveText.trimmingCharacters(in: .whitespaces))
-                    }
-                    .disabled(!canSave)
+                    Button("Save") { onSave(reason) }
+                        .disabled(reason.isEmpty)
                 }
             }
         }
-        .presentationDetents([.medium])
+        .presentationDetents([.medium, .large])
     }
 }

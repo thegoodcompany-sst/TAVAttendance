@@ -100,8 +100,7 @@ struct Student: Codable, Identifiable {
     let school: String?
     let yearOfStudy: String?
     let isActive: Bool
-    // PROD-04: storage path to the student's photo in the `student-photos` bucket.
-    // nil until uploaded; only shown when the `student_photos` feature flag is on.
+    // Private storage path, even though the database column is named avatar_url.
     let avatarUrl: String?
 
     enum CodingKeys: String, CodingKey {
@@ -191,9 +190,10 @@ struct RosterEntry: Codable, Identifiable {
     let fullName: String
     var status: AttendanceStatus?
     var markedAt: Date?
+    var lateReason: String?
     var absenceInformed: Bool?
     var observedMarkedAtRaw: String? = nil
-    let avatarUrl: String?   // PROD-04; nil unless a photo was uploaded
+    let avatarUrl: String?
 
     var id: UUID { studentId }
 
@@ -202,6 +202,7 @@ struct RosterEntry: Codable, Identifiable {
         case studentId = "student_id"
         case fullName  = "full_name"
         case markedAt  = "marked_at"
+        case lateReason = "late_reason"
         case absenceInformed = "absence_informed"
         case avatarUrl = "avatar_url"
     }
@@ -215,12 +216,14 @@ extension RosterEntry {
         status = try container.decodeIfPresent(AttendanceStatus.self, forKey: .status)
         markedAt = try container.decodeIfPresent(Date.self, forKey: .markedAt)
         observedMarkedAtRaw = try container.decodeIfPresent(String.self, forKey: .markedAt)
+        lateReason = try container.decodeIfPresent(String.self, forKey: .lateReason)
         absenceInformed = try container.decodeIfPresent(Bool.self, forKey: .absenceInformed)
         avatarUrl = try container.decodeIfPresent(String.self, forKey: .avatarUrl)
     }
 
     mutating func acknowledge(status: AttendanceStatus?, absenceInformed: Bool?, markedAt: String?) {
         self.status = status
+        lateReason = nil
         self.absenceInformed = absenceInformed
         observedMarkedAtRaw = markedAt
         let formatter = ISO8601DateFormatter()
@@ -298,11 +301,24 @@ struct TutorAssignment: Codable, Identifiable {
     }
 }
 
+struct KioskMark: Equatable {
+    let status: AttendanceStatus
+    let markedAt: Date
+    // A Date round trip can lose microseconds, which would reject the next correction.
+    let observedMarkedAtRaw: String
+    let absenceInformed: Bool?
+    let lateReason: String?
+}
+
 // One session slot inside a KioskEntry — carries the class schedule time for auto-late detection
 struct KioskSession {
     let id: UUID
     let scheduleTime: String?  // "HH:mm" as stored in classes.schedule_time, nil if unset
     let startedAt: Date?       // set when teacher taps "Start Class"; takes priority over scheduleTime
+    var endedAt: Date?
+    var mark: KioskMark?
+    var status: AttendanceStatus? { mark?.status }
+    var dismissedAt: Date?
 }
 
 // Used by the global kiosk — one entry per unique student across all today's sessions
@@ -311,12 +327,14 @@ struct KioskEntry: Identifiable {
     let fullName: String
     var status: AttendanceStatus?   // nil = not yet marked today
     var sessions: [KioskSession]
-    var markedAt: Date?             // device-local time of the most recent marking this session
+    var markedAt: Date?             // latest server mark across the student's sessions
     var dismissedAt: Date?          // set when admin marks student as dismissed; attendance status unchanged
     var lateReason: String?         // admin-entered reason for late arrival
     var absenceInformed: Bool?      // companion to .absent; nil = unspecified / legacy
-    var avatarUrl: String?          // PROD-04; storage path, shown when student_photos flag is on
+    var avatarUrl: String?
+    var ownerUserId: UUID?
     var id: UUID { studentId }
+    var hasEndedSession: Bool { sessions.contains { $0.endedAt != nil } }
 
     // Attending = physically present, whether on time or late.
     var isAttending: Bool { status == .present || status == .late }

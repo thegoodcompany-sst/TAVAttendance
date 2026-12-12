@@ -19,7 +19,6 @@ struct StudentFormView: View {
     @State private var isSaving = false
     @State private var errorMessage: String?
 
-    // PROD-04 photo upload (edit mode only; gated by the student_photos flag).
     @State private var photoItem: PhotosPickerItem?
     @State private var isUploadingPhoto = false
     @State private var photoUploaded = false

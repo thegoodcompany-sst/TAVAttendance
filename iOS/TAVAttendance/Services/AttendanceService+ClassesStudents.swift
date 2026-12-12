@@ -30,7 +30,8 @@ extension AttendanceService {
 
     func fetchAllStudents() async throws -> [Student] {
         if DemoMode.isActive { return DemoStore.shared.fetchAllStudents() }
-        return try await db.from("students").select()
+        return try await db.from("students")
+            .select("id, full_name, school, year_of_study, is_active, avatar_url")
             .eq("is_active", value: true).order("full_name")
             .execute().value
     }
@@ -87,7 +88,9 @@ extension AttendanceService {
     /// enrolled in their assigned classes.
     func fetchStudentResults() async throws -> [StudentResult] {
         if DemoMode.isActive { return DemoStore.shared.fetchStudentResults() }
-        return try await db.from("student_results").select().execute().value
+        return try await db.from("student_results")
+            .select("id, student_id, subject, grade")
+            .execute().value
     }
 
     func upsertStudentResult(studentId: UUID, subject: ResultSlipSubject, grade: String) async throws {
@@ -114,7 +117,8 @@ extension AttendanceService {
 
     func fetchEnrollments(classId: UUID) async throws -> [Enrollment] {
         if DemoMode.isActive { return DemoStore.shared.fetchEnrollments(classId: classId) }
-        return try await db.from("enrollments").select()
+        return try await db.from("enrollments")
+            .select("id, student_id, class_id, is_active")
             .eq("class_id", value: classId).eq("is_active", value: true)
             .execute().value
     }

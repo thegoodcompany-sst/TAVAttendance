@@ -1,4 +1,5 @@
 import Foundation
+import Combine
 import CryptoKit
 import Security
 import Supabase
@@ -108,13 +109,17 @@ struct PendingAttendanceRecord: Codable {
 
     /// Rotates mutation identity for a new local correction. The original
     /// observed server `marked_at` snapshot is preserved for CAS.
+    @discardableResult
     mutating func applyCorrection(
         status: AttendanceStatus?,
         notes: String?,
         absenceInformed: Bool?,
         markedAt: Date = Date(),
-        clientMutationId: String = UUID().uuidString
-    ) {
+        clientMutationId: String = UUID().uuidString,
+        afterTransportFailure: Bool = false
+    ) -> Bool {
+        // An explicit offline edit can requeue a rejected mark. Automatic fallback cannot.
+        guard !afterTransportFailure || !isQuarantined else { return false }
         self.status = status
         self.notes = notes
         self.absenceInformed = absenceInformed
@@ -122,6 +127,7 @@ struct PendingAttendanceRecord: Codable {
         self.markedAt = markedAt
         self.isQuarantined = false
         self.isSynced = false
+        return true
     }
 }
 
@@ -285,6 +291,54 @@ private enum PendingAttendanceQueueKeychain {
     }
 }
 
+struct RosterPendingMarks {
+    struct Mark {
+        let status: AttendanceStatus?
+        let absenceInformed: Bool?
+        let markedAt: Date
+    }
+
+    // Rebuild only on a queue change. SwiftUI reads never open the Keychain
+    // or retain the decrypted envelope, notes, or mutation IDs.
+    struct Index {
+        private var sessions: [UUID: [UUID: Mark]] = [:]
+        private var needsReconciliation = false
+        var hasPending: Bool { !sessions.isEmpty }
+
+        init(_ records: [PendingAttendanceRecord] = []) {
+            for record in records where !record.isSynced {
+                if record.isQuarantined { needsReconciliation = true }
+                guard sessions[record.sessionId]?[record.studentId] == nil else { continue }
+                sessions[record.sessionId, default: [:]][record.studentId] = Mark(
+                    status: record.status, absenceInformed: record.absenceInformed, markedAt: record.markedAt)
+            }
+        }
+
+        func marks(sessionId: UUID) -> RosterPendingMarks {
+            RosterPendingMarks(byStudent: sessions[sessionId] ?? [:],
+                               hasPending: hasPending, needsReconciliation: needsReconciliation)
+        }
+    }
+
+    let byStudent: [UUID: Mark]
+    let hasPending: Bool
+    let needsReconciliation: Bool
+
+    func status(for entry: RosterEntry, local: AttendanceStatus?, cleared: Bool) -> AttendanceStatus? {
+        if cleared { return nil }
+        if let local { return local }
+        // A queued clear must hide the server's previous mark.
+        if let pending = byStudent[entry.studentId] { return pending.status }
+        return entry.status
+    }
+}
+
+extension RosterPendingMarks {
+    init(sessionId: UUID, ownerPending: [PendingAttendanceRecord]) {
+        self = Index(ownerPending).marks(sessionId: sessionId)
+    }
+}
+
 @MainActor
 final class PendingAttendanceStore: ObservableObject {
     // Singleton: ownership state and the write-through UserDefaults key must move
@@ -293,42 +347,83 @@ final class PendingAttendanceStore: ObservableObject {
     private init() {}
 
     private let key = "pendingAttendance"
-    private var activeOwnerUserId: UUID?
+    private(set) var activeOwnerUserId: UUID?
+    @Published private var markIndex = RosterPendingMarks.Index()
     let replayTasks = AttendanceReplayTasks()
+
+    func marks(ownerUserId: UUID?, sessionId: UUID) -> RosterPendingMarks {
+        guard let ownerUserId, ownerUserId == activeOwnerUserId else {
+            return RosterPendingMarks.Index().marks(sessionId: sessionId)
+        }
+        return markIndex.marks(sessionId: sessionId)
+    }
 
     /// Activates the authenticated account and purges legacy or foreign queues.
     func activateOwner(_ ownerUserId: UUID) {
         if activeOwnerUserId != ownerUserId { replayTasks.cancelAll() }
+        markIndex = .init()
         activeOwnerUserId = ownerUserId
         guard let data = UserDefaults.standard.data(forKey: key) else { return }
-        if let records = decryptAndDecode(data, ownerUserId: ownerUserId) {
-            _ = save(ownerUserId: ownerUserId, records: records)
+        if let encryptionKey = PendingAttendanceQueueKeychain.loadOrCreate(),
+           let plaintext = try? PendingAttendanceQueueCipher.open(data, using: encryptionKey) {
+            if let records = PendingAttendanceQueueCodec.decode(plaintext, expectedOwnerUserId: ownerUserId) {
+                markIndex = .init(records)
+            } else {
+                struct Owner: Decodable { let ownerUserId: UUID }
+                if let saved = try? JSONDecoder().decode(Owner.self, from: plaintext), saved.ownerUserId != ownerUserId {
+                    UserDefaults.standard.removeObject(forKey: key)
+                }
+            }
             return
         }
 
-        // One-time migration from the former plaintext JSON value. Only replace
-        // it after the encrypted write can be read back successfully.
-        if let legacy = PendingAttendanceQueueCodec.decode(data, expectedOwnerUserId: ownerUserId),
-           save(ownerUserId: ownerUserId, records: legacy) {
-            return
+        // Only migrate known plaintext. A locked Keychain or unreadable ciphertext
+        // is not evidence of a foreign queue.
+        if let legacy = PendingAttendanceQueueCodec.decode(data, expectedOwnerUserId: ownerUserId) {
+            _ = save(ownerUserId: ownerUserId, records: legacy)
+        } else if (try? JSONSerialization.jsonObject(with: data)) != nil {
+            UserDefaults.standard.removeObject(forKey: key)
         }
-        UserDefaults.standard.removeObject(forKey: key)
+    }
+
+    func pause() {
+        replayTasks.cancelAll()
+        activeOwnerUserId = nil
+        markIndex = .init()
     }
 
     func clear() {
-        replayTasks.cancelAll()
-        activeOwnerUserId = nil
+        pause()
         UserDefaults.standard.removeObject(forKey: key)
     }
 
-    private func load(ownerUserId: UUID) -> [PendingAttendanceRecord] {
-        guard activeOwnerUserId == ownerUserId,
-              let data = UserDefaults.standard.data(forKey: key) else { return [] }
-        guard let records = decryptAndDecode(data, ownerUserId: ownerUserId) else {
-            UserDefaults.standard.removeObject(forKey: key)
-            return []
+    private func load(ownerUserId: UUID) -> [PendingAttendanceRecord]? {
+        guard activeOwnerUserId == ownerUserId else { return nil }
+        guard let stored = UserDefaults.standard.object(forKey: key) else {
+            return markIndex.hasPending ? nil : []
         }
-        return records
+        guard let data = stored as? Data else { return nil }
+        return decryptAndDecode(data, ownerUserId: ownerUserId)
+    }
+
+    enum SessionEndBlocked: LocalizedError {
+        case unavailable, pending
+
+        var errorDescription: String? {
+            switch self {
+            case .unavailable:
+                return "Could not check saved attendance. Unlock the device and reopen the register before ending class."
+            case .pending:
+                return "Open the register and sync this class’s attendance. Resolve any rejected marks before ending class."
+            }
+        }
+    }
+
+    func checkSessionEnd(ownerUserId: UUID, sessionId: UUID) throws {
+        guard let records = load(ownerUserId: ownerUserId) else { throw SessionEndBlocked.unavailable }
+        if records.contains(where: { !$0.isSynced && $0.sessionId == sessionId }) {
+            throw SessionEndBlocked.pending
+        }
     }
 
     private func decryptAndDecode(
@@ -360,6 +455,7 @@ final class PendingAttendanceStore: ObservableObject {
             return false
         }
         UserDefaults.standard.set(encrypted, forKey: key)
+        markIndex = .init(records)
         return true
     }
 
@@ -372,18 +468,19 @@ final class PendingAttendanceStore: ObservableObject {
         notes: String?,
         absenceInformed: Bool? = nil,
         observedMarkedAt: Date?,
-        observedMarkedAtRaw: String? = nil
+        observedMarkedAtRaw: String? = nil,
+        afterTransportFailure: Bool = false
     ) -> Bool {
-        guard activeOwnerUserId == ownerUserId else { return false }
-        var records = load(ownerUserId: ownerUserId)
+        guard var records = load(ownerUserId: ownerUserId) else { return false }
         if let index = records.firstIndex(where: { $0.sessionId == sessionId && $0.studentId == studentId }) {
             // Keep the original observed server snapshot from first queue; do
             // not replace it with this tap's local optimistic time.
-            records[index].applyCorrection(
+            guard records[index].applyCorrection(
                 status: status,
                 notes: notes,
-                absenceInformed: absenceInformed
-            )
+                absenceInformed: absenceInformed,
+                afterTransportFailure: afterTransportFailure
+            ) else { return false }
         } else {
             let record = PendingAttendanceRecord(
                 ownerUserId: ownerUserId,
@@ -405,11 +502,11 @@ final class PendingAttendanceStore: ObservableObject {
     }
 
     func allPending(ownerUserId: UUID) -> [PendingAttendanceRecord] {
-        load(ownerUserId: ownerUserId).filter { !$0.isSynced }
+        load(ownerUserId: ownerUserId)?.filter { !$0.isSynced } ?? []
     }
 
     func quarantine(ownerUserId: UUID, clientMutationId: String) {
-        var records = load(ownerUserId: ownerUserId)
+        guard var records = load(ownerUserId: ownerUserId) else { return }
         guard let index = records.firstIndex(where: { $0.clientMutationId == clientMutationId }) else { return }
         records[index].isQuarantined = true
         _ = save(ownerUserId: ownerUserId, records: records)
@@ -418,8 +515,8 @@ final class PendingAttendanceStore: ObservableObject {
     /// Removes successfully-synced records from the store entirely so UserDefaults
     /// does not grow unbounded over time.
     func markSynced(ownerUserId: UUID, clientMutationIds: Set<String>) {
-        guard activeOwnerUserId == ownerUserId else { return }
-        let remaining = load(ownerUserId: ownerUserId).filter {
+        guard let records = load(ownerUserId: ownerUserId) else { return }
+        let remaining = records.filter {
             !$0.isSynced && !clientMutationIds.contains($0.clientMutationId)
         }
         _ = save(ownerUserId: ownerUserId, records: remaining)

@@ -3,13 +3,18 @@ import Supabase
 
 @MainActor
 final class AuthManager: ObservableObject {
+    enum ProfileRecovery { case verifying, unavailable }
+
     @Published var isAuthenticated = false
     @Published var currentProfile: Profile? = nil
     @Published var isLoading = true
+    @Published private(set) var profileRecovery: ProfileRecovery?
     /// Changes whenever demo data is (re)seeded so the signed-in UI rebuilds and reloads.
     @Published private(set) var demoDataGeneration = UUID()
 
     private let supabase = SupabaseManager.shared.client
+    private var sessionUserId: UUID?
+    private var accountLoad: Task<Void, Never>?
 
     init() {
         // A relaunch inside demo mode stays in demo mode (with freshly seeded data).
@@ -19,14 +24,16 @@ final class AuthManager: ObservableObject {
         Task {
             await listenToAuthChanges()
         }
-        // Offline cold launch: restoring a stored session can wait on a token refresh
-        // that never completes. Never hold the launch spinner longer than this; the
-        // sign-in screen (and therefore the on-device demo) stays reachable offline.
-        // A session that resolves later still signs the user in via the listener.
+        // A stored session can hang on token refresh before the first auth event.
         Task { [weak self] in
             try? await Task.sleep(nanoseconds: Self.launchSpinnerTimeoutNanoseconds)
             guard let self, self.isLoading, !self.isAuthenticated else { return }
-            self.isLoading = false
+            if let owner = self.supabase.auth.currentSession?.user.id {
+                self.sessionUserId = owner
+                self.lockProfile()
+            } else {
+                self.isLoading = false
+            }
         }
     }
 
@@ -37,12 +44,16 @@ final class AuthManager: ObservableObject {
 
     /// Switches to the seeded on-device demo. No Supabase call is made.
     func enterDemoMode() {
+        accountLoad?.cancel()
+        sessionUserId = nil
+        profileRecovery = nil
         PendingAttendanceStore.shared.clear()
+        PendingAttendanceStore.shared.activateOwner(DemoMode.userId)
         DemoMode.setActive(true)
         DemoStore.shared.reset()
         DemoMode.resetKiosk()
         FeatureFlagStore.shared.applyDemoFlags()
-        Analytics.shared.role = DemoMode.profile.role
+        Analytics.shared.setProfile(DemoMode.profile)
         currentProfile = DemoMode.profile
         demoDataGeneration = UUID()
         isAuthenticated = true
@@ -52,6 +63,8 @@ final class AuthManager: ObservableObject {
     /// Throws away every change made during the demo and reseeds it.
     func resetDemoData() {
         guard DemoMode.isActive else { return }
+        PendingAttendanceStore.shared.clear()
+        PendingAttendanceStore.shared.activateOwner(DemoMode.userId)
         DemoStore.shared.reset()
         DemoMode.resetKiosk()
         demoDataGeneration = UUID()
@@ -61,73 +74,165 @@ final class AuthManager: ObservableObject {
         DemoMode.setActive(false)
         DemoStore.shared.reset()
         DemoMode.resetKiosk()
-        FeatureFlagStore.shared.clear()
-        PendingAttendanceStore.shared.clear()
-        Analytics.shared.role = nil
-        currentProfile = nil
-        isAuthenticated = false
+        clearAccount()
+    }
+
+    private func clearAccount(discardPending: Bool = true) {
+        accountLoad?.cancel()
+        sessionUserId = nil
+        profileRecovery = nil
+        if discardPending {
+            PendingAttendanceStore.shared.clear()
+        } else {
+            PendingAttendanceStore.shared.pause()
+        }
+        clearProfile()
         isLoading = false
     }
 
+    private func clearProfile() {
+        isAuthenticated = false
+        currentProfile = nil
+        Analytics.shared.setProfile(nil)
+        FeatureFlagStore.shared.clear()
+    }
+
+    private func lockProfile() {
+        PendingAttendanceStore.shared.pause()
+        clearProfile()
+        profileRecovery = .unavailable
+        isLoading = false
+    }
+
+    enum SessionAction: Equatable {
+        case signOut, pause, verify(UUID), ignore
+    }
+
+    static func sessionAction(
+        _ event: AuthChangeEvent, eventOwner: UUID?, storedOwner: UUID?, activeOwner: UUID?
+    ) -> SessionAction {
+        switch event {
+        case .signedOut:
+            return .signOut
+        case .initialSession:
+            // Supabase can emit nil after an unsuccessful refresh of a stored session.
+            guard let storedOwner else { return .pause }
+            guard eventOwner == nil || eventOwner == storedOwner else { return .ignore }
+            return .verify(storedOwner)
+        case .signedIn, .tokenRefreshed, .userUpdated:
+            guard let eventOwner, eventOwner == storedOwner else { return .ignore }
+            guard event == .signedIn || activeOwner != nil else { return .ignore }
+            return .verify(eventOwner)
+        default:
+            return .ignore
+        }
+    }
+
     private func listenToAuthChanges() async {
-        if !DemoMode.isActive { isLoading = true }
         for await (event, session) in supabase.auth.authStateChanges {
-            // Demo mode owns the signed-in state; ignore Supabase session events.
-            if DemoMode.isActive {
-                isLoading = false
-                continue
-            }
-            switch event {
-            case .signedIn:
-                if let userId = session?.user.id {
-                    PendingAttendanceStore.shared.activateOwner(userId)
-                    isAuthenticated = true
-                    await fetchProfile(userId: userId)
-                } else {
-                    PendingAttendanceStore.shared.clear()
-                    isAuthenticated = false
+            guard !DemoMode.isActive else { continue }
+            switch Self.sessionAction(event, eventOwner: session?.user.id,
+                                      storedOwner: supabase.auth.currentSession?.user.id,
+                                      activeOwner: sessionUserId) {
+            case .signOut:
+                clearAccount()
+            case .pause:
+                clearAccount(discardPending: false)
+            case .verify(let userId):
+                if sessionUserId != userId {
+                    if sessionUserId != nil { PendingAttendanceStore.shared.clear() }
+                    clearProfile()
+                    sessionUserId = userId
                 }
-                isLoading = false
-            case .signedOut:
-                PendingAttendanceStore.shared.clear()
-                isAuthenticated = false
-                currentProfile = nil
-                isLoading = false
-            case .initialSession:
-                if let userId = session?.user.id {
-                    PendingAttendanceStore.shared.activateOwner(userId)
-                    isAuthenticated = true
-                    await fetchProfile(userId: userId)
-                } else {
-                    PendingAttendanceStore.shared.clear()
-                    isAuthenticated = false
-                }
-                isLoading = false
-            default:
+                loadAccount(userId)
+            case .ignore:
                 break
             }
         }
     }
 
-    private func fetchProfile(userId: UUID) async {
-        guard !DemoMode.isActive else { return }
-        // Role drives which UI is shown (admin/parent/tutor). A nil profile silently
-        // falls through to the tutor UI — an admin/parent would land in the wrong app.
-        // Retry a few times, then sign out rather than route them incorrectly.
+    func retryProfile() {
+        guard profileRecovery == .unavailable, let userId = sessionUserId, isCurrent(userId) else { return }
+        loadAccount(userId)
+    }
+
+    private func loadAccount(_ userId: UUID) {
+        accountLoad?.cancel()
+        if !isAuthenticated { profileRecovery = .verifying }
+        // Keep consuming auth events while the network requests are outstanding.
+        accountLoad = Task { await resolveAccount(userId: userId) }
+    }
+
+    private func isCurrent(_ userId: UUID) -> Bool {
+        !Task.isCancelled && !DemoMode.isActive && sessionUserId == userId
+            && supabase.auth.currentSession?.user.id == userId
+    }
+
+    private func resolveAccount(userId: UUID) async {
+        guard isCurrent(userId) else { return }
+        async let flags = FeatureFlagStore.shared.load()
+        let profiles = await fetchProfiles(userId: userId)
+        guard isCurrent(userId) else { return }
+        let profile: Profile
+        switch Self.profileAction(profiles, for: userId) {
+        case .retry:
+            accountLoad = nil
+            lockProfile()
+            return
+        case .signOut:
+            accountLoad = nil
+            try? await signOut()
+            return
+        case .allow(let verified):
+            profile = verified
+        }
+        if let oldRole = currentProfile?.role, oldRole != profile.role {
+            PendingAttendanceStore.shared.pause()
+            clearProfile()
+            profileRecovery = .verifying
+        }
+        let snapshot = await flags
+        guard isCurrent(userId) else { return }
+        accountLoad = nil
+        if PendingAttendanceStore.shared.activeOwnerUserId != userId {
+            PendingAttendanceStore.shared.activateOwner(userId)
+        }
+        profileRecovery = nil
+        currentProfile = profile
+        FeatureFlagStore.shared.replace(with: snapshot)
+        Analytics.shared.setProfile(profile)
+        isAuthenticated = true
+        isLoading = false
+    }
+
+    static func accepts(_ profile: Profile, for userId: UUID) -> Bool {
+        profile.id == userId && ["admin", "tutor", "parent", "arrival_station"].contains(profile.role)
+    }
+
+    enum ProfileAction { case retry, signOut, allow(Profile) }
+
+    static func profileAction(_ profiles: [Profile]?, for userId: UUID) -> ProfileAction {
+        // An authenticated, successful lookup with no profile is a denial. A failed request is inconclusive.
+        guard let profiles else { return .retry }
+        guard profiles.count == 1, let profile = profiles.first, accepts(profile, for: userId) else {
+            return .signOut
+        }
+        return .allow(profile)
+    }
+
+    private func fetchProfiles(userId: UUID) async -> [Profile]? {
         for attempt in 1...3 {
+            guard isCurrent(userId) else { return nil }
             do {
-                let profile: Profile = try await supabase
+                let session = try await supabase.auth.session
+                guard session.user.id == userId, isCurrent(userId),
+                      let client = SupabaseManager.shared.sessionClient(ownerUserId: userId) else { return nil }
+                return try await client
                     .from("profiles")
                     .select()
                     .eq("id", value: userId)
-                    .single()
                     .execute()
                     .value
-                currentProfile = profile
-                Analytics.shared.role = profile.role
-                // Refresh feature flags once we have an authenticated session.
-                await FeatureFlagStore.shared.load()
-                return
             } catch {
                 #if DEBUG
                 print("AuthManager: profile fetch failed (attempt \(attempt)/3, \(type(of: error)))")
@@ -137,9 +242,7 @@ final class AuthManager: ObservableObject {
                 }
             }
         }
-        // Couldn't resolve the role — sign out so the user isn't dropped into the
-        // wrong-role UI. They land back on the login screen and can retry.
-        try? await signOut()
+        return nil
     }
 
     func signIn(email: String, password: String) async throws {
@@ -157,7 +260,7 @@ final class AuthManager: ObservableObject {
         }
         // Clear synchronously before the auth request so no stale queue survives an
         // offline/failed sign-out or becomes visible to a subsequent account.
-        PendingAttendanceStore.shared.clear()
+        clearAccount()
         try await supabase.auth.signOut()
     }
 }

@@ -32,9 +32,6 @@ enum AppIntentError: Error, CustomLocalizedStringResourceConvertible {
 /// is available even when launched cold by Siri.
 enum IntentSupport {
 
-    /// Verifies there is an authenticated admin session and returns the admin profile.
-    /// Throws a spoken `AppIntentError` when signed out or not an admin — the kiosk
-    /// requires an admin account (see CLAUDE.md).
     @discardableResult
     static func requireAdminSession() async throws -> Profile {
         try await requireKioskAuthorization()

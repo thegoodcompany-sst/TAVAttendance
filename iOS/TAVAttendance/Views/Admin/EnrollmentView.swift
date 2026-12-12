@@ -13,28 +13,16 @@ struct EnrollmentView: View {
     @State private var showingAddSheet = false
     @State private var searchText = ""
 
-    private var enrolledIds: Set<UUID> {
-        Set(enrollments.map(\.studentId))
-    }
-
-    private var enrolledStudents: [Student] {
-        allStudents.filter { enrolledIds.contains($0.id) }
-    }
-
-    private var unenrolledStudents: [Student] {
-        let filtered = allStudents.filter { !enrolledIds.contains($0.id) }
-        if searchText.isEmpty { return filtered }
-        return filtered.filter { $0.fullName.localizedCaseInsensitiveContains(searchText) }
-    }
-
     var body: some View {
+        let enrolledIds = Set(enrollments.map(\.studentId))
+        let enrolledStudents = allStudents.filter { enrolledIds.contains($0.id) }
         NavigationStack {
             Group {
                 if isLoading {
                     ProgressView("Loading…")
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
                 } else {
-                    enrolledList
+                    enrolledList(enrolledStudents)
                 }
             }
             .navigationTitle("Students — \(tavClass.name)")
@@ -50,11 +38,11 @@ struct EnrollmentView: View {
                     } label: {
                         Image(systemName: "plus")
                     }
-                    .disabled(unenrolledStudents.isEmpty && searchText.isEmpty)
+                    .disabled(enrolledStudents.count == allStudents.count && searchText.isEmpty)
                 }
             }
             .sheet(isPresented: $showingAddSheet) {
-                addStudentsSheet
+                addStudentsSheet(excluding: enrolledIds)
             }
             .task { await load() }
         }
@@ -62,7 +50,7 @@ struct EnrollmentView: View {
 
     // MARK: - Enrolled list
 
-    private var enrolledList: some View {
+    private func enrolledList(_ enrolledStudents: [Student]) -> some View {
         List {
             if enrolledStudents.isEmpty {
                 Section {
@@ -113,8 +101,12 @@ struct EnrollmentView: View {
 
     // MARK: - Add students sheet
 
-    private var addStudentsSheet: some View {
-        NavigationStack {
+    private func addStudentsSheet(excluding enrolledIds: Set<UUID>) -> some View {
+        let query = searchText
+        let unenrolledStudents = allStudents.filter {
+            !enrolledIds.contains($0.id) && (query.isEmpty || $0.fullName.localizedCaseInsensitiveContains(query))
+        }
+        return NavigationStack {
             List {
                 if unenrolledStudents.isEmpty {
                     ContentUnavailableView(

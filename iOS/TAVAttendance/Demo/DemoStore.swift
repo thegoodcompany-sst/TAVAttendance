@@ -1,5 +1,12 @@
 import Foundation
 
+private extension DemoDataset {
+    var tuitionSessions: [Session] {
+        let classIds = Set(classes.filter { $0.isStudySpace != true }.map(\.id))
+        return sessions.filter { classIds.contains($0.classId) }
+    }
+}
+
 /// In-memory backend for demo mode. Mirrors the behaviour of the Supabase RPCs
 /// and tables that `AttendanceService` uses, closely enough for a live demo:
 /// three-valued attendance, "Not Here Yet" as the absence of a row, Study Space
@@ -208,6 +215,15 @@ final class DemoStore: @unchecked Sendable {
         read { d in d.sessions.filter { $0.classId == classId }.sorted { $0.sessionDate > $1.sessionDate } }
     }
 
+    func fetchSession(id: UUID) throws -> Session {
+        try read { d in
+            guard let session = d.sessions.first(where: { $0.id == id }) else {
+                throw DemoModeError.notFound("session")
+            }
+            return session
+        }
+    }
+
     func getOrCreateTodaySession(classId: UUID) -> Session {
         let today = todayString
         return write { d in
@@ -222,26 +238,43 @@ final class DemoStore: @unchecked Sendable {
         }
     }
 
-    private func updateSession(_ id: UUID, _ change: (Session) -> Session) throws {
+    @discardableResult
+    private func updateSession(
+        _ id: UUID, lifecycleAt: Date? = nil, _ change: (Session) throws -> Session
+    ) throws -> Session {
         try write { d in
             guard let i = d.sessions.firstIndex(where: { $0.id == id }) else { throw DemoModeError.notFound("session") }
-            d.sessions[i] = change(d.sessions[i])
+            if let lifecycleAt {
+                let session = d.sessions[i]
+                guard session.sessionDate == AttendanceService.ymdFormatter.string(from: lifecycleAt),
+                      d.classes.contains(where: { $0.id == session.classId && $0.isActive }) else {
+                    throw DemoModeError.unavailable(String(localized: "This class is unavailable."))
+                }
+            }
+            d.sessions[i] = try change(d.sessions[i])
+            return d.sessions[i]
         }
     }
 
-    func startSession(id: UUID) throws {
+    func startSession(id: UUID) throws -> Session {
         let at = now
-        try updateSession(id) { s in
-            Session(id: s.id, classId: s.classId, sessionDate: s.sessionDate, topic: s.topic,
-                    notes: s.notes, startedAt: s.startedAt ?? at, endedAt: s.endedAt, subTutorId: s.subTutorId)
+        return try updateSession(id, lifecycleAt: at) { s in
+            guard s.endedAt == nil else {
+                throw DemoModeError.unavailable(String(localized: "This session cannot be started."))
+            }
+            return Session(id: s.id, classId: s.classId, sessionDate: s.sessionDate, topic: s.topic,
+                           notes: s.notes, startedAt: s.startedAt ?? at, endedAt: nil, subTutorId: s.subTutorId)
         }
     }
 
-    func endSession(id: UUID) throws {
+    func endSession(id: UUID) throws -> Session {
         let at = now
-        try updateSession(id) { s in
-            Session(id: s.id, classId: s.classId, sessionDate: s.sessionDate, topic: s.topic,
-                    notes: s.notes, startedAt: s.startedAt, endedAt: at, subTutorId: s.subTutorId)
+        return try updateSession(id, lifecycleAt: at) { s in
+            guard s.startedAt != nil else {
+                throw DemoModeError.unavailable(String(localized: "This session cannot be ended."))
+            }
+            return Session(id: s.id, classId: s.classId, sessionDate: s.sessionDate, topic: s.topic,
+                           notes: s.notes, startedAt: s.startedAt, endedAt: s.endedAt ?? at, subTutorId: s.subTutorId)
         }
     }
 
@@ -312,7 +345,7 @@ final class DemoStore: @unchecked Sendable {
                     let row = rows.first { $0.studentId == student.id }
                     return RosterEntry(
                         studentId: student.id, fullName: student.fullName, status: row?.status,
-                        markedAt: row?.markedAt, absenceInformed: row?.absenceInformed,
+                        markedAt: row?.markedAt, lateReason: row?.lateReason, absenceInformed: row?.absenceInformed,
                         observedMarkedAtRaw: row.map { Self.isoFractional.string(from: $0.markedAt) },
                         avatarUrl: student.avatarUrl)
                 }
@@ -435,22 +468,20 @@ final class DemoStore: @unchecked Sendable {
         return records
     }
 
-    func fetchClassPunctuality(classId: UUID, from: Date, to: Date) -> PunctualitySummary {
-        let fromString = AttendanceService.ymdFormatter.string(from: from)
-        let toString = AttendanceService.ymdFormatter.string(from: to)
+    func fetchClassPunctuality(classId: UUID, dates: ClosedRange<String>) -> PunctualitySummary {
         return read { d in
-            let sessionIds = Set(d.sessions.filter {
-                $0.classId == classId && $0.sessionDate >= fromString && $0.sessionDate <= toString
+            let sessionIds = Set(d.tuitionSessions.filter {
+                $0.classId == classId && dates.contains($0.sessionDate)
             }.map(\.id))
             let rows = d.attendance.filter { sessionIds.contains($0.sessionId) }
             let present = rows.filter { $0.status == .present }.count
             let late = rows.filter { $0.status == .late }.count
             let absent = rows.filter { $0.status == .absent }.count
             let total = rows.count
-            let attended = present + late
+            let rate = total == 0 ? nil : (Double(present) * 10_000 / Double(total)).rounded() / 10_000
             return PunctualitySummary(
                 presentCount: present, lateCount: late, absentCount: absent, totalCount: total,
-                onTimeRate: attended == 0 ? nil : Double(present) / Double(attended))
+                onTimeRate: rate)
         }
     }
 
@@ -458,12 +489,12 @@ final class DemoStore: @unchecked Sendable {
         let fromString = AttendanceService.ymdFormatter.string(from: from)
         let toString = AttendanceService.ymdFormatter.string(from: to)
         return read { d in
-            let sessions = Dictionary(uniqueKeysWithValues: d.sessions.map { ($0.id, $0) })
+            let sessions = Dictionary(uniqueKeysWithValues: d.tuitionSessions.map { ($0.id, $0) })
             return d.attendance.compactMap { row -> AttendanceExportRecord? in
                 guard let s = sessions[row.sessionId], s.classId == classId,
                       s.sessionDate >= fromString, s.sessionDate <= toString else { return nil }
                 return AttendanceExportRecord(
-                    studentId: row.studentId, status: row.status, markedAt: row.markedAt,
+                    id: row.id, studentId: row.studentId, status: row.status, markedAt: row.markedAt,
                     lateReason: row.lateReason, session: .init(sessionDate: s.sessionDate))
             }
             .sorted { $0.sessionDate < $1.sessionDate }
@@ -488,10 +519,9 @@ final class DemoStore: @unchecked Sendable {
         write { d in d.dismissals.removeAll { $0.sessionId == sessionId && $0.studentId == studentId } }
     }
 
-    func fetchTodaysDismissals(sessionIds: [UUID]) -> [UUID: Dismissal] {
+    func fetchTodaysDismissals(sessionIds: [UUID]) -> [Dismissal] {
         let ids = Set(sessionIds)
-        let rows = read { d in d.dismissals.filter { row in row.sessionId.map { ids.contains($0) } ?? false } }
-        return AttendanceService.latestDismissalsByStudent(rows)
+        return read { d in d.dismissals.filter { row in row.sessionId.map { ids.contains($0) } ?? false } }
     }
 
     func fetchTodayDismissals() -> [Dismissal] { read { $0.dismissals } }
@@ -583,7 +613,8 @@ final class DemoStore: @unchecked Sendable {
     func exportStudentPersonalData(id: UUID) throws -> Data {
         let bundle: [String: Any] = try read { d in
             guard let s = d.students.first(where: { $0.id == id }) else { throw DemoModeError.notFound("student") }
-            let rows = d.attendance.filter { $0.studentId == id }
+            let sessionIds = Set(d.tuitionSessions.map(\.id))
+            let rows = d.attendance.filter { $0.studentId == id && sessionIds.contains($0.sessionId) }
             return [
                 "student": [
                     "id": s.id.uuidString.lowercased(),

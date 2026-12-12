@@ -107,7 +107,6 @@ struct ClassListView: View {
                 }
                 ToolbarItem(placement: .navigationBarLeading) {
                     Menu {
-                        // ponytail: duplicated toggle (see ParentDashboardView), extract if a third role appears
                         if let name = Biometrics.biometryName() {
                             Button {
                                 Task {

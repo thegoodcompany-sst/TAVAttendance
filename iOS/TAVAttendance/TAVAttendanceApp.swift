@@ -40,6 +40,9 @@ struct TAVAttendanceApp: App {
                     if authManager.isLoading {
                         ProgressView()
                             .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    } else if let recovery = authManager.profileRecovery {
+                        ProfileRecoveryView(recovery: recovery)
+                            .environmentObject(authManager)
                     } else if authManager.isAuthenticated {
                         ZStack {
                             Group {
@@ -66,9 +69,7 @@ struct TAVAttendanceApp: App {
                         .environmentObject(authManager)
                         .environmentObject(featureFlags)
                         .task {
-                            // PROD-02: register for push once flags are loaded (no-op while off).
                             await PushManager.registerIfEnabled()
-                            // Analytics: start timer/observers + emit app_launch (no-op unless flag on).
                             Analytics.shared.start()
                         }
                     } else {
@@ -91,6 +92,36 @@ struct TAVAttendanceApp: App {
                     KioskSecurityState.shared.relockIfConfigured()
                 }
             }
+        }
+    }
+}
+
+private struct ProfileRecoveryView: View {
+    let recovery: AuthManager.ProfileRecovery
+    @EnvironmentObject private var authManager: AuthManager
+    @State private var confirmingSignOut = false
+
+    var body: some View {
+        ContentUnavailableView {
+            Label("Attendance Locked", systemImage: "lock.fill")
+        } description: {
+            if recovery == .verifying {
+                ProgressView("Verifying account…")
+            } else {
+                Text("We couldn’t verify your account. Check your connection and retry. Unsynced marks stay on this device.")
+            }
+        } actions: {
+            if recovery == .unavailable {
+                Button("Retry") { authManager.retryProfile() }
+                    .buttonStyle(.borderedProminent)
+            }
+            Button("Sign Out", role: .destructive) { confirmingSignOut = true }
+                .confirmationDialog("Sign out and remove any unsynced marks from this device?",
+                                    isPresented: $confirmingSignOut, titleVisibility: .visible) {
+                    Button("Sign Out and Remove Marks", role: .destructive) {
+                        Task { try? await authManager.signOut() }
+                    }
+                }
         }
     }
 }

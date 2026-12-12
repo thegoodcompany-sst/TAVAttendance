@@ -1,5 +1,19 @@
 import SwiftUI
 
+private struct PastSessionNotesField: View {
+    @Binding var notes: String
+
+    var body: some View {
+        VStack(alignment: .leading) {
+            TextField("Notes (optional)", text: $notes, axis: .vertical)
+                .lineLimit(3...6)
+            Text("Leave out NRIC and FIN numbers and other sensitive identifiers.")
+                .font(.footnote)
+                .foregroundStyle(.secondary)
+        }
+    }
+}
+
 struct PastSessionFormView: View {
     let tavClass: TAVClass
     let sessions: [Session]
@@ -33,8 +47,7 @@ struct PastSessionFormView: View {
                     DatePicker("Date", selection: $date, in: ...latestDate, displayedComponents: .date)
                     TextField("Topic (optional)", text: $topic)
                     if featureFlags.isEnabled(.sessionNotes) {
-                        TextField("Notes (optional)", text: $notes, axis: .vertical)
-                            .lineLimit(3...6)
+                        PastSessionNotesField(notes: $notes)
                     }
                 }
 
@@ -136,8 +149,7 @@ struct HistoricalSessionEditorView: View {
                             LabeledContent("Date", value: session.sessionDate)
                             TextField("Topic (optional)", text: $topic)
                             if featureFlags.isEnabled(.sessionNotes) {
-                                TextField("Notes (optional)", text: $notes, axis: .vertical)
-                                    .lineLimit(3...6)
+                                PastSessionNotesField(notes: $notes)
                             }
                             Picker("Substitute", selection: $subTutorId) {
                                 Text("None").tag(nil as UUID?)

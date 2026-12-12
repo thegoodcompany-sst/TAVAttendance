@@ -6,16 +6,14 @@ import UIKit
 struct GlobalKioskView: View {
     @EnvironmentObject private var featureFlags: FeatureFlagStore
     @Environment(\.scenePhase) private var scenePhase
+    @Environment(\.verticalSizeClass) private var verticalSizeClass
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
     @AppStorage("kioskPIN", store: DemoMode.kioskDefaults) private var storedPIN = ""
     @AppStorage("kioskLocked", store: DemoMode.kioskDefaults) private var isLocked = false
     @AppStorage("kioskBiometricUnlock", store: DemoMode.kioskDefaults) private var kioskBiometricUnlock = false
 
-    @State private var entries: [KioskEntry] = []
-    @State private var isLoading = true
-    @State private var hasLoadedSuccessfully = false
-    @State private var loadFailed = false
-    @State private var pendingIds: Set<UUID> = []
+    @State private var roster = KioskRoster()
     @State private var showSettings = false
     @State private var showPINEntry = false
     @State private var showStudySpace = false
@@ -23,35 +21,41 @@ struct GlobalKioskView: View {
     @StateObject private var network = NetworkMonitor()
     @State private var staffNotice: String? = nil
 
-    // True when the admin unlocked the kiosk by entering a PIN this session.
-    // Grants extra controls: absent marking, late→present override, present→late override.
     @StateObject private var kioskSecurity = KioskSecurityState.shared
 
     @State private var isSelectionMode = false
-    @State private var selectedIds: Set<UUID> = []
+    @State private var selectedCards: [UUID: KioskEntry] = [:]
 
     @State private var error: AppError? = nil
 
-    // UX-02 search; QA-06 PIN-reset alert; UX-03 bulk confirm; UX-07 status info.
     @State private var searchText = ""
     @State private var showPINResetAlert = false
     @State private var pinNeedsRecovery = false
     @State private var pendingBulk: PendingBulkAction? = nil
     @State private var showStatusInfo = false
-    @State private var showBulkAbsentOptions = false
+    @State private var bulkRequest: UUID?
 
-    // 30s kiosk auto-refresh (UX-01).
     private let autoRefresh = Timer.publish(every: 30, on: .main, in: .common).autoconnect()
 
-    private let columns = [GridItem(.adaptive(minimum: 160, maximum: 220), spacing: 16)]
+    private var columns: [GridItem] {
+        dynamicTypeSize.isAccessibilitySize
+            ? [GridItem(.flexible())]
+            : [GridItem(.adaptive(minimum: 160, maximum: 220), spacing: 16)]
+    }
 
     private var isAdminMode: Bool { !isLocked && (!storedPIN.isEmpty ? kioskSecurity.isAdminUnlocked : true) }
 
-    enum PendingBulkAction: Equatable {
+    private var currentScope: KioskRoster.Scope? {
+        AttendanceService.shared.currentUserId.map { KioskRoster.Scope(owner: $0, date: Date()) }
+    }
+
+    private var entries: [KioskEntry] { roster.scope == currentScope ? roster.entries : [] }
+
+    enum PendingBulkAction {
         case status(AttendanceStatus)
         case absent(informed: Bool)
         case clear
-        case dismiss
+        case dismiss(KioskDismissalPlan)
 
         var title: String {
             switch self {
@@ -62,7 +66,7 @@ struct GlobalKioskView: View {
             case .absent(let informed):
                 return informed ? "Absent (informed)" : "Absent (no notice)"
             case .clear:            return "Not Here Yet"
-            case .dismiss:          return "Dismissed"
+            case .dismiss:          return "Dismiss"
             }
         }
 
@@ -74,8 +78,6 @@ struct GlobalKioskView: View {
         }
     }
 
-    // UX-02: filter the grid by name. Search is admin-only; student-facing
-    // always sees the full roster because searchText is cleared on lock.
     private var filteredEntries: [KioskEntry] {
         let q = searchText.trimmingCharacters(in: .whitespaces)
         guard !q.isEmpty else { return entries }
@@ -84,94 +86,50 @@ struct GlobalKioskView: View {
 
     private var rosterPresentation: KioskRosterPresentation {
         kioskRosterPresentation(
-            isLoadInFlight: isLoading,
+            isLoadInFlight: roster.isLoading,
             hasEntries: !entries.isEmpty,
-            hasLoadedSuccessfully: hasLoadedSuccessfully,
-            loadFailed: loadFailed
+            hasLoadedSuccessfully: roster.hasLoadedSuccessfully,
+            loadFailed: roster.loadFailed
         )
     }
 
     var body: some View {
         ZStack {
-            Color(.systemGroupedBackground).ignoresSafeArea()
-
-            VStack(spacing: 0) {
-                kioskHeader
-
-                if !network.isConnected {
-                    offlineBanner
+            NavigationStack {
+                VStack(spacing: 0) {
+                    if !scrollNotices { notices }
+                    rosterContent
                 }
-
-                switch rosterPresentation {
-                case .fullScreenLoading:
-                    Spacer()
-                    ProgressView("Loading students…").controlSize(.large)
-                    Spacer()
-                case .loadFailed:
-                    Spacer()
-                    ContentUnavailableView {
-                        Label("Couldn't Load Students", systemImage: "exclamationmark.triangle")
-                    } description: {
-                        Text("The student list failed to load. Retry, or use the paper sheet.")
-                    } actions: {
-                        Button("Retry") {
-                            Task { await load() }
-                        }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .background(Color(.systemGroupedBackground))
+                .navigationTitle(isSelectionMode ? "\(selectedCards.count) selected" : "Sign In")
+                .navigationBarTitleDisplayMode(.inline)
+                .toolbar { kioskToolbar }
+            }
+            .safeAreaInset(edge: .bottom, spacing: 0) {
+                if isAdminMode && isSelectionMode {
+                    if bulkRequest != nil {
+                        ProgressView("Saving…")
+                            .padding()
+                            .frame(maxWidth: .infinity)
+                            .background(.bar)
+                    } else {
+                        KioskSelectionControls(
+                            selectionCount: selectedCards.count,
+                            dismissal: KioskDismissalPlan(selected: selectedCards, entries: entries),
+                            attendanceClosed: kioskSelectionClosureNotice(selectedCards, entries: entries) != nil,
+                            onAction: { action in
+                                guard isAdminMode, isSelectionMode, bulkRequest == nil else { return }
+                                pendingBulk = action
+                            },
+                            onStatusInfo: { showStatusInfo = true }
+                        )
+                        .disabled(roster.isLoading)
                     }
-                    Spacer()
-                case .noClasses:
-                    Spacer()
-                    ContentUnavailableView(
-                        "No Classes Today",
-                        systemImage: "calendar",
-                        description: Text("No tuition classes are scheduled for today.")
-                    )
-                    Spacer()
-                case .roster:
-                    if shouldShowKioskSearchBar(isAdminMode: isAdminMode, isSelectionMode: isSelectionMode) {
-                        kioskSearchBar
-                    }
-                    ScrollView {
-                        if filteredEntries.isEmpty {
-                            ContentUnavailableView.search(text: searchText)
-                                .padding(.top, 60)
-                        } else {
-                            LazyVGrid(columns: columns, spacing: 16) {
-                                ForEach(filteredEntries) { entry in
-                                    KioskCard(
-                                        entry: entry,
-                                        isPending: pendingIds.contains(entry.studentId),
-                                        isAdminMode: isAdminMode,
-                                        isSelectionMode: isSelectionMode,
-                                        isSelected: selectedIds.contains(entry.studentId),
-                                        showPhoto: featureFlags.isEnabled(.studentPhotos)
-                                    ) { action in
-                                        Task { await handle(action, for: entry) }
-                                    } onToggleSelection: {
-                                        if selectedIds.contains(entry.studentId) {
-                                            selectedIds.remove(entry.studentId)
-                                        } else {
-                                            selectedIds.insert(entry.studentId)
-                                        }
-                                    }
-                                }
-                            }
-                            .padding(24)
-                            .padding(.bottom, isSelectionMode ? 88 : 0)
-                        }
-                    }
-                    .refreshable { await load() }
                 }
             }
-
-            if isSelectionMode {
-                VStack {
-                    Spacer()
-                    selectionActionBar
-                }
-                .ignoresSafeArea(edges: .bottom)
-                .zIndex(5)
-            }
+            .disabled(bulkRequest != nil || showPINEntry)
+            .accessibilityHidden(showPINEntry)
 
             if showPINEntry {
                 PINUnlockOverlay(storedPIN: storedPIN, onReset: {
@@ -191,7 +149,7 @@ struct GlobalKioskView: View {
         // launch `kioskLocked=false` may survive from the previous process for a frame before
         // `.task` re-locks it; process-local admin authorization already starts false.
         .toolbar(isAdminMode ? .visible : .hidden, for: .tabBar)
-        .task {
+        .task(id: currentScope) {
             // Migrate the one supported legacy representation. Unknown or damaged values
             // remain configured and locked; the recovery overlay requires the device
             // passcode/biometric before it will clear them.
@@ -207,28 +165,22 @@ struct GlobalKioskView: View {
             case .none, .currentHash:
                 pinNeedsRecovery = false
             }
-            // SECURITY: a configured PIN must re-lock on every launch. isAdminUnlocked
-            // is @State (resets to false on restart), but kioskLocked is @AppStorage and
-            // can persist `false` — leaving the kiosk "unlocked but not admin", where a
-            // student could open Kiosk Settings and remove the PIN (privilege escalation).
-            // Forcing locked here means admin access always requires re-entering the PIN
-            // this session, matching the "does not persist across restarts" rule.
-            // Guarded on !isAdminUnlocked so a .task re-run (e.g. returning to this tab)
-            // never re-locks a kiosk the admin already unlocked this session — at launch
-            // isAdminUnlocked is always false, so a PIN-set kiosk still boots locked.
+            // The lock preference survives relaunch. Only the current unlock can bypass it.
             if shouldLockKioskOnStart(storedPIN: storedPIN) && !kioskSecurity.isAdminUnlocked {
                 isLocked = true
             }
             await load()
         }
         .onReceive(autoRefresh) { _ in
-            // UX-01: keep the kiosk fresh when other devices mark students. Skip
-            // while a tap is in-flight or the admin is mid-interaction.
+            if roster.scope != currentScope {
+                Task { await load() }
+                return
+            }
             guard !shouldSkipKioskAutoRefresh(
-                hasPendingMutations: !pendingIds.isEmpty,
+                hasPendingMutations: !roster.pendingIds.isEmpty,
                 isSelectionMode: isSelectionMode,
                 isShowingPIN: showPINEntry,
-                isLoadInFlight: isLoading
+                isLoadInFlight: roster.isLoading
             ) else { return }
             Task { await load() }
         }
@@ -239,45 +191,32 @@ struct GlobalKioskView: View {
         }
         .confirmationDialog(
             bulkConfirmTitle,
-            isPresented: Binding(get: { pendingBulk != nil }, set: { if !$0 { pendingBulk = nil } }),
+            isPresented: Binding(get: { isAdminMode && isSelectionMode && pendingBulk != nil },
+                                 set: { if !$0 { pendingBulk = nil } }),
             titleVisibility: .visible
         ) {
-            // UX-03: confirm bulk actions, naming the action + count.
-            if let bulk = pendingBulk {
-                Button("\(bulk.title) · \(selectedIds.count) student\(selectedIds.count == 1 ? "" : "s")",
-                       role: bulk.isDestructive ? .destructive : nil) {
+            if let bulk = pendingBulk, isAdminMode && isSelectionMode {
+                Button(bulk.title, role: bulk.isDestructive ? .destructive : nil) {
                     runBulk(bulk)
                 }
             }
             Button("Cancel", role: .cancel) { pendingBulk = nil }
         } message: {
-            Text("Apply “\(pendingBulk?.title ?? "")” to \(selectedIds.count) selected student\(selectedIds.count == 1 ? "" : "s")?")
-        }
-        .confirmationDialog(
-            "Mark as Absent?",
-            isPresented: $showBulkAbsentOptions,
-            titleVisibility: .visible
-        ) {
-            Button("Absent (informed)", role: .destructive) {
-                pendingBulk = .absent(informed: true)
+            if case .dismiss(let plan) = pendingBulk {
+                Text("\(plan.eligible.count) eligible, \(plan.skipped) skipped. Only students here and awaiting dismissal are included. Attendance stays unchanged.")
+            } else {
+                Text("Apply “\(pendingBulk?.title ?? "")” to \(selectedCards.count) selected student\(selectedCards.count == 1 ? "" : "s")?")
             }
-            Button("Absent (no notice)", role: .destructive) {
-                pendingBulk = .absent(informed: false)
-            }
-            Button("Cancel", role: .cancel) {}
-        } message: {
-            Text("“Informed” only records whether the family told us in advance — it does not change the attendance percentage.")
         }
         .alert("Not Here Yet vs Absent", isPresented: $showStatusInfo) {
             Button("OK", role: .cancel) {}
         } message: {
-            Text("“Not Here Yet” has no attendance record, so the student can tap their card to sign in. “Absent” is a firm admin mark — only an admin can undo it. “Informed” only records whether the family told us in advance and does not change the attendance percentage.")
+            Text("“Not Here Yet” has no attendance record. Students can tap to sign in while all their classes are open. Only an admin can undo “Absent”. “Informed” records whether the family told us in advance and does not change the attendance percentage.")
         }
         .onChange(of: isLocked) { _, locked in
             if locked {
                 kioskSecurity.isAdminUnlocked = false
-                isSelectionMode = false
-                selectedIds = []
+                endSelection()
                 searchText = ""
                 Analytics.shared.track(.ops, name: "admin_lock")
             }
@@ -291,6 +230,7 @@ struct GlobalKioskView: View {
             showStudySpace = false
             showQRScanner = false
             showPINEntry = false
+            endSelection()
             kioskSecurity.relockIfConfigured()
         }
         .sheet(isPresented: $showSettings) {
@@ -309,339 +249,286 @@ struct GlobalKioskView: View {
         .analyticsScreen("kiosk")
     }
 
-    // MARK: - Header
+    private var scrollNotices: Bool {
+        rosterPresentation == .roster && (verticalSizeClass == .compact || dynamicTypeSize.isAccessibilitySize)
+    }
 
-    private var kioskHeader: some View {
-        HStack(spacing: 16) {
-            VStack(alignment: .leading, spacing: 2) {
-                HStack(spacing: 8) {
-                    Text(isSelectionMode ? "\(selectedIds.count) selected" : "Sign In")
-                        .font(.system(size: 32, weight: .bold))
-                        .animation(.none, value: isSelectionMode)
-                    if isAdminMode && !isSelectionMode {
-                        Text("ADMIN")
-                            .font(.caption.weight(.bold))
-                            .foregroundStyle(.white)
-                            .padding(.horizontal, 6).padding(.vertical, 2)
-                            .background(Color.orange, in: Capsule())
-                    }
-                }
-                Text(todayString())
-                    .font(.subheadline)
-                    .foregroundStyle(.secondary)
-                if let staffNotice {
-                    Text(staffNotice)
-                        .font(.caption.weight(.semibold))
-                        .foregroundStyle(.orange)
-                }
-            }
-
+    @ViewBuilder
+    private var rosterContent: some View {
+        switch rosterPresentation {
+        case .fullScreenLoading:
             Spacer()
-
-            if !entries.isEmpty && !isSelectionMode {
-                let n = entries.filter(\.isAttending).count
-                Text("\(n) / \(entries.count) attended")
-                    .font(.headline)
-                    .foregroundStyle(.secondary)
-            }
-
-            if isSelectionMode {
-                Button {
-                    isSelectionMode = false
-                    selectedIds = []
-                } label: {
-                    Text("Cancel")
-                        .font(.body.weight(.medium))
-                        .foregroundStyle(Color.accentColor)
-                        .padding(.horizontal, 14)
-                        .padding(.vertical, 8)
-                        .background(Color(.systemGray5), in: Capsule())
-                }
-            } else if isAdminMode && !entries.isEmpty {
-                Button {
-                    isSelectionMode = true
-                    selectedIds = []
-                } label: {
-                    Image(systemName: "checkmark.circle")
-                        .font(.title3)
-                        .foregroundStyle(.secondary)
-                        .padding(10)
-                        .background(Color(.systemGray5), in: Circle())
+            ProgressView("Loading students…").controlSize(.large)
+            Spacer()
+        case .loadFailed:
+            Spacer()
+            ContentUnavailableView {
+                Label("Couldn't Load Students", systemImage: "exclamationmark.triangle")
+            } description: {
+                Text("The student list failed to load. Retry, or use the paper sheet.")
+            } actions: {
+                Button("Retry") {
+                    Task { await load() }
                 }
             }
-
-            if !isSelectionMode && !entries.isEmpty && featureFlags.isEnabled(.qrSignIn) {
-                // Student-facing like the card grid itself: scanning only ever runs
-                // the same sign-in path a card tap would, so no admin gate needed.
-                Button { showQRScanner = true } label: {
-                    Image(systemName: "qrcode.viewfinder")
-                        .font(.title3)
-                        .foregroundStyle(.secondary)
-                        .padding(10)
-                        .background(Color(.systemGray5), in: Circle())
-                }
-                .accessibilityLabel("Scan QR to Sign In")
+            Spacer()
+        case .noClasses:
+            Spacer()
+            ContentUnavailableView(
+                "No Classes Today",
+                systemImage: "calendar",
+                description: Text("No tuition classes are scheduled for today.")
+            )
+            Spacer()
+        case .roster:
+            if shouldShowKioskSearchBar(isAdminMode: isAdminMode, isSelectionMode: isSelectionMode) {
+                kioskGrid
+                    .searchable(text: $searchText, placement: .navigationBarDrawer(displayMode: .always), prompt: "Search students")
+                    .autocorrectionDisabled()
+            } else {
+                kioskGrid
             }
-
-            if isAdminMode && !isSelectionMode && featureFlags.isEnabled(.studySpaceTracking) {
-                Button { showStudySpace = true } label: {
-                    Image(systemName: "studentdesk")
-                        .font(.title3)
-                        .foregroundStyle(.secondary)
-                        .padding(10)
-                        .background(Color(.systemGray5), in: Circle())
-                }
-                .accessibilityLabel("Study Space")
-            }
-
-            if !isAdminMode {
-                // Not admin (a PIN is set and hasn't been entered this session):
-                // show the unlock affordance, never the settings gear.
-                // Live kiosks require a hold to avoid accidental student taps.
-                Image(systemName: "lock.fill")
-                    .font(.title3)
-                    .foregroundStyle(.secondary)
-                    .padding(10)
-                    .background(Color(.systemGray5), in: Circle())
-                    .contentShape(Circle())
-                    .onLongPressGesture(minimumDuration: 1.5) {
-                        showPINEntry = true
-                    }
-                    .onTapGesture {
-                        if DemoMode.isActive { showPINEntry = true }
-                    }
-                    .accessibilityLabel("Unlock")
-                    .accessibilityHint(DemoMode.isActive ? "Tap to unlock" : "Hold to unlock")
-                    .accessibilityAddTraits(.isButton)
-                    .accessibilityAction {
-                        showPINEntry = true
-                    }
-            } else if !isSelectionMode {
-                // SECURITY: the gear is admin-only. Gating it on isAdminMode (not just
-                // !isLocked) closes the escalation where a persisted kioskLocked=false
-                // showed Settings to a student.
-                Button { showSettings = true } label: {
-                    Image(systemName: "gearshape.fill")
-                        .font(.title3)
-                        .foregroundStyle(.secondary)
-                        .padding(10)
-                        .background(Color(.systemGray5), in: Circle())
-                }
-                .accessibilityLabel("Kiosk Settings")
-            }
-        }
-        .padding(.horizontal, 28)
-        .padding(.vertical, 16)
-        .background(.bar)
-    }
-
-    private var offlineBanner: some View {
-        HStack(spacing: 8) {
-            Image(systemName: "wifi.slash")
-            Text(kioskOfflineBannerText)
-        }
-        .font(.subheadline.weight(.semibold))
-        .foregroundStyle(.white)
-        .multilineTextAlignment(.center)
-        .frame(maxWidth: .infinity)
-        .padding(.horizontal, 16)
-        .padding(.vertical, 10)
-        .background(Color.orange)
-        .accessibilityElement(children: .combine)
-    }
-
-    // MARK: - Selection action bar
-
-    private var selectionActionBar: some View {
-        VStack(spacing: 0) {
-            Divider()
-            HStack {
-                Spacer()
-                // UX-07: explain the "Not Here Yet" vs "Absent" distinction.
-                Button {
-                    showStatusInfo = true
-                } label: {
-                    Label("What's the difference?", systemImage: "info.circle")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                }
-                .buttonStyle(.plain)
-            }
-            .padding(.horizontal, 24)
-            .padding(.top, 8)
-            HStack(spacing: 12) {
-                SelectionActionButton(title: "Late", icon: "clock.badge.exclamationmark.fill", color: .orange, disabled: selectedIds.isEmpty) {
-                    pendingBulk = .status(.late)
-                }
-                SelectionActionButton(title: "On Time", icon: "checkmark.circle.fill", color: .green, disabled: selectedIds.isEmpty) {
-                    pendingBulk = .status(.present)
-                }
-                SelectionActionButton(title: "Not Here Yet", icon: "person.badge.minus", color: Color(.secondaryLabel), disabled: selectedIds.isEmpty) {
-                    pendingBulk = .clear
-                }
-                if isAdminMode {
-                    SelectionActionButton(title: "Absent", icon: "person.slash.fill", color: .red, disabled: selectedIds.isEmpty) {
-                        showBulkAbsentOptions = true
-                    }
-                    SelectionActionButton(title: "Dismiss", icon: "figure.walk.departure", color: .purple, disabled: selectedIds.isEmpty) {
-                        pendingBulk = .dismiss
-                    }
-                }
-            }
-            .padding(.horizontal, 24)
-            .padding(.top, 12)
-            .padding(.bottom, 24)
-            .background(.bar)
         }
     }
 
-    private var bulkConfirmTitle: String {
-        guard let bulk = pendingBulk else { return "" }
-        return "Mark \(selectedIds.count) as \(bulk.title)?"
-    }
-
-    private func runBulk(_ bulk: PendingBulkAction) {
-        pendingBulk = nil
-        guard isAdminMode else { return }
-        switch bulk {
-        case .status(let status):
-            Task { await applyBulkAction(status, absenceInformed: nil) }
-        case .absent(let informed):
-            Task { await applyBulkAction(.absent, absenceInformed: informed) }
-        case .clear:              Task { await applyBulkClear() }
-        case .dismiss:            Task { await applyBulkDismiss() }
-        }
-    }
-
-    // UX-02: search bar (the kiosk isn't inside a NavigationStack, so .searchable
-    // isn't available — a plain field keeps it self-contained).
-    private var kioskSearchBar: some View {
-        HStack(spacing: 8) {
-            Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
-            TextField("Search students…", text: $searchText)
-                .textInputAutocapitalization(.words)
-                .autocorrectionDisabled()
-            if !searchText.isEmpty {
-                Button { searchText = "" } label: {
-                    Image(systemName: "xmark.circle.fill").foregroundStyle(.tertiary)
+    private var kioskGrid: some View {
+        let visibleEntries = filteredEntries
+        return ScrollView {
+            if scrollNotices { notices }
+            kioskSummary
+            if visibleEntries.isEmpty {
+                ContentUnavailableView.search(text: searchText)
+                    .padding(.top, 60)
+            } else {
+                LazyVGrid(columns: columns, spacing: 16) {
+                    ForEach(visibleEntries) { entry in
+                        KioskCard(
+                            entry: entry,
+                            isPending: roster.pendingIds.contains(entry.studentId),
+                            isAdminMode: isAdminMode,
+                            isSelectionMode: isSelectionMode,
+                            isSelected: selectedCards[entry.studentId] != nil,
+                            showPhoto: featureFlags.isEnabled(.studentPhotos)
+                        ) { action in
+                            Task { await handle(action, for: entry) }
+                        } onToggleSelection: {
+                            guard isAdminMode, isSelectionMode, bulkRequest == nil else { return }
+                            if selectedCards[entry.studentId] != nil {
+                                selectedCards.removeValue(forKey: entry.studentId)
+                            } else {
+                                selectedCards[entry.studentId] = entry
+                            }
+                        }
+                    }
                 }
-                .buttonStyle(.plain)
+                .padding(24)
             }
         }
-        .padding(10)
-        .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 12))
+        .scrollDismissesKeyboard(.interactively)
+        .refreshable { await load() }
+    }
+
+    private var kioskSummary: some View {
+        let students = entries
+        let attended = students.lazy.filter(\.isAttending).count
+        let date = Date().formatted(Date.FormatStyle(
+            date: .abbreviated, time: .omitted, timeZone: AttendanceService.singaporeTimeZone
+        ))
+        let layout = dynamicTypeSize.isAccessibilitySize
+            ? AnyLayout(VStackLayout(alignment: .leading, spacing: 6))
+            : AnyLayout(HStackLayout(spacing: 12))
+        return layout {
+            Text(date).foregroundStyle(.secondary)
+                .frame(maxWidth: .infinity, alignment: .leading)
+            Text("\(attended) / \(students.count) attended")
+                .fontWeight(.semibold)
+                .monospacedDigit()
+        }
+        .font(.subheadline)
         .padding(.horizontal, 24)
         .padding(.top, 12)
     }
 
-    private func applyBulkAction(_ status: AttendanceStatus, absenceInformed: Bool?) async {
-        let targets = entries.filter { selectedIds.contains($0.studentId) }
-        await withTaskGroup(of: Void.self) { group in
-            for entry in targets {
-                group.addTask {
-                    await MainActor.run { pendingIds.insert(entry.studentId) }
-                    do {
-                        try await AttendanceService.shared.markKioskAttendance(
-                            entry: entry, status: status, absenceInformed: absenceInformed)
-                        await MainActor.run {
-                            updateEntry(entry.studentId, status: status, absenceInformed: absenceInformed)
-                        }
-                    } catch {
-                        await MainActor.run { self.error = AppError("Failed to update attendance", underlyingError: error) }
-                    }
-                    await MainActor.run { pendingIds.remove(entry.studentId) }
-                }
-            }
+    @ViewBuilder
+    private var notices: some View {
+        if !network.isConnected {
+            Label(kioskOfflineBannerText, systemImage: "wifi.slash")
+                .font(.subheadline.weight(.semibold))
+                .frame(maxWidth: .infinity)
+                .padding(.horizontal)
+                .padding(.vertical, 10)
+                .background(.orange.opacity(0.2))
         }
-        isSelectionMode = false
-        selectedIds = []
+        if let staffNotice {
+            Label(staffNotice, systemImage: "exclamationmark.triangle")
+                .font(.callout.weight(.medium))
+                .padding()
+                .frame(maxWidth: .infinity, alignment: .leading)
+        }
     }
 
-    private func applyBulkClear() async {
-        let targets = entries.filter { selectedIds.contains($0.studentId) }
-        await withTaskGroup(of: Void.self) { group in
-            for entry in targets {
-                group.addTask {
-                    await MainActor.run { pendingIds.insert(entry.studentId) }
-                    do {
-                        try await AttendanceService.shared.clearKioskAttendance(entry: entry)
-                        await MainActor.run { updateEntry(entry.studentId, status: nil) }
-                    } catch {
-                        await MainActor.run { self.error = AppError("Failed to clear attendance", underlyingError: error) }
+    @ToolbarContentBuilder
+    private var kioskToolbar: some ToolbarContent {
+        if isSelectionMode {
+            ToolbarItem(placement: .cancellationAction) {
+                Button("Cancel", role: .cancel, action: endSelection)
+            }
+        } else {
+            if isAdminMode {
+                ToolbarItem(placement: .topBarLeading) {
+                    Text("ADMIN")
+                        .font(.caption.bold())
+                        .accessibilityIdentifier("kiosk.admin")
+                        .accessibilityLabel("Admin mode")
+                }
+            }
+            ToolbarItemGroup(placement: .topBarTrailing) {
+                if !entries.isEmpty && featureFlags.isEnabled(.qrSignIn) {
+                    Button("Scan QR to Sign In", systemImage: "qrcode.viewfinder") {
+                        showQRScanner = true
                     }
-                    await MainActor.run { pendingIds.remove(entry.studentId) }
+                }
+                if isAdminMode {
+                    Menu("Kiosk actions", systemImage: "ellipsis") {
+                        staffActions(hasStudents: !entries.isEmpty)
+                    }
+                } else {
+                    unlockControl
                 }
             }
         }
-        isSelectionMode = false
-        selectedIds = []
     }
 
-    private func applyBulkDismiss() async {
-        let targets = entries.filter {
-            selectedIds.contains($0.studentId) &&
-            !$0.isDismissed &&
-            ($0.status == .present || $0.status == .late)
-        }
-        await withTaskGroup(of: Void.self) { group in
-            for entry in targets {
-                // Record a dismissal for every session the student is in today,
-                // mirroring how markKioskAttendance iterates all sessions.
-                guard !entry.sessions.isEmpty else { continue }
-                group.addTask {
-                    await MainActor.run { pendingIds.insert(entry.studentId) }
-                    do {
-                        var lastDismissal: Dismissal? = nil
-                        for session in entry.sessions {
-                            lastDismissal = try await AttendanceService.shared.recordDismissal(sessionId: session.id, studentId: entry.studentId)
-                        }
-                        let dismissedAt = lastDismissal?.dismissedAt ?? Date()
-                        await MainActor.run { updateEntry(entry.studentId, dismissedAt: dismissedAt) }
-                    } catch {
-                        await MainActor.run { self.error = AppError("Failed to mark dismissal", underlyingError: error) }
-                    }
-                    await MainActor.run { pendingIds.remove(entry.studentId) }
-                }
+    @ViewBuilder
+    private func staffActions(hasStudents: Bool) -> some View {
+        if hasStudents {
+            Button("Select students", systemImage: "checkmark.circle") {
+                selectedCards = [:]
+                isSelectionMode = true
             }
         }
+        if featureFlags.isEnabled(.studySpaceTracking) {
+            Button("Study Space", systemImage: "studentdesk") { showStudySpace = true }
+        }
+        Button("Kiosk Settings", systemImage: "gearshape") { showSettings = true }
+    }
+
+    private var unlockControl: some View {
+        Image(systemName: "lock.fill")
+            .font(.title3)
+            .frame(minWidth: 44, minHeight: 44)
+            .background(.quaternary, in: Circle())
+            .contentShape(Circle())
+            .onLongPressGesture(minimumDuration: 1.5) { showPINEntry = true }
+            .onTapGesture {
+                if DemoMode.isActive { showPINEntry = true }
+            }
+            .accessibilityLabel("Unlock")
+            .accessibilityHint(DemoMode.isActive ? "Tap to unlock" : "Hold to unlock")
+            .accessibilityAddTraits(.isButton)
+            .accessibilityAction { showPINEntry = true }
+    }
+
+    // MARK: - Selection
+
+    private func endSelection() {
+        bulkRequest = nil
+        pendingBulk = nil
         isSelectionMode = false
-        selectedIds = []
+        selectedCards = [:]
+        showStatusInfo = false
+    }
+
+    private var bulkConfirmTitle: String {
+        guard let bulk = pendingBulk else { return "" }
+        if case .dismiss(let plan) = bulk {
+            let count = plan.eligible.count
+            return "Dismiss \(count) student\(count == 1 ? "" : "s")?"
+        }
+        return "Mark \(selectedCards.count) as \(bulk.title)?"
+    }
+
+    private func runBulk(_ bulk: PendingBulkAction) {
+        pendingBulk = nil
+        guard isAdminMode, isSelectionMode, bulkRequest == nil, !selectedCards.isEmpty,
+              let start = currentScope, roster.scope == start else { return }
+        let request = UUID()
+        let authorizedScope: @MainActor () -> KioskRoster.Scope? = {
+            isAdminMode && bulkRequest == request && currentScope == start ? start : nil
+        }
+
+        @MainActor
+        func finish(_ failed: Set<UUID>, total: Int, guidance: String) async {
+            guard authorizedScope() != nil else { return }
+            guard !failed.isEmpty else {
+                staffNotice = nil
+                endSelection()
+                return
+            }
+            await load()
+            guard authorizedScope() != nil else { return }
+            bulkRequest = nil
+            selectedCards = selectedCards.filter { failed.contains($0.key) }
+            error = AppError("\(failed.count) of \(total) unconfirmed. \(guidance)")
+        }
+
+        let action: KioskAction
+        switch bulk {
+        case .dismiss(let plan):
+            guard !plan.eligible.isEmpty else { return }
+            bulkRequest = request
+            Task {
+                let failed = await roster.dismiss(plan, currentScope: authorizedScope,
+                                                  record: AttendanceService.shared.recordDismissal)
+                await finish(failed, total: plan.eligible.count,
+                             guidance: "Check each selected student. Dismissal may have saved for only one class.")
+            }
+            return
+        case .status(.present): action = .markPresent
+        case .status(.late): action = .markLate
+        case .status(.absent): action = .markAbsent(informed: nil)
+        case .absent(let informed): action = .markAbsent(informed: informed)
+        case .clear: action = .clearAttendance
+        }
+        if let notice = kioskSelectionClosureNotice(selectedCards, entries: entries) {
+            error = AppError(notice)
+            return
+        }
+        let targets = Array(selectedCards.values)
+        guard !targets.contains(where: { kioskActionRequiresUndo(action, for: $0) }) else {
+            error = AppError(kioskUndoRequiredNotice)
+            return
+        }
+        bulkRequest = request
+        Task {
+            let failed = await roster.saveBulk(targets, currentScope: authorizedScope) { entry in
+                try await perform(action, for: entry)
+            }
+            await finish(failed, total: targets.count,
+                         guidance: "Review attendance on the selected cards. Deselect and reselect changed cards before trying again.")
+        }
     }
 
     // MARK: - Actions
 
     private func load() async {
-        isLoading = true
-        defer { isLoading = false }
+        if roster.scope != currentScope {
+            endSelection()
+            searchText = ""
+        }
         let started = Date()
         do {
-            let remote = try await AttendanceService.shared.fetchKioskEntries()
-            let classCount = Set(remote.flatMap { $0.sessions.map(\.id) }).count
+            guard let counts = try await roster.load(
+                currentScope: { currentScope },
+                fetchEntries: AttendanceService.shared.fetchKioskEntries
+            ) else { return }
             Analytics.shared.track(.ops, name: "kiosk_load", properties: [
-                "class_count": .integer(classCount),
-                "entry_count": .integer(remote.count),
+                "class_count": .integer(counts.classCount),
+                "entry_count": .integer(counts.entryCount),
                 "duration_ms": Analytics.ms(since: started),
             ])
-            entries = mergeKioskEntriesPreservingPending(
-                local: entries, remote: remote, pendingIds: pendingIds)
-            hasLoadedSuccessfully = true
-            loadFailed = false
             staffNotice = nil
-            let sessionIds = entries.flatMap { $0.sessions.map { $0.id } }
-            if !sessionIds.isEmpty {
-                let dismissals = try await AttendanceService.shared.fetchTodaysDismissals(sessionIds: sessionIds)
-                for studentId in dismissals.keys {
-                    guard !shouldKeepLocalPendingEntry(studentId: studentId, pendingIds: pendingIds) else { continue }
-                    if let dismissal = dismissals[studentId],
-                       let i = entries.firstIndex(where: { $0.studentId == studentId }) {
-                        entries[i].dismissedAt = dismissal.dismissedAt
-                    }
-                }
-            }
         } catch {
-            if entries.isEmpty {
-                loadFailed = true
-            }
             self.error = AppError("Failed to load kiosk data", underlyingError: error)
             if !shouldPresentKioskErrorAlert(isAdminMode: isAdminMode), !entries.isEmpty {
                 staffNotice = kioskStudentFacingRefreshFailureNotice
@@ -662,63 +549,63 @@ struct GlobalKioskView: View {
         isKioskActionAuthorized(action, isAdminMode: isAdminMode)
     }
 
-    private func handle(_ action: KioskAction, for entry: KioskEntry) async {
-        guard Self.isActionAuthorized(action, isAdminMode: isAdminMode) else { return }
-        guard !pendingIds.contains(entry.studentId) else { return }
-        pendingIds.insert(entry.studentId)
-        defer { pendingIds.remove(entry.studentId) }
-
+    @discardableResult
+    private func handle(_ action: KioskAction, for entry: KioskEntry) async -> Bool {
+        guard Self.isActionAuthorized(action, isAdminMode: isAdminMode),
+              let start = currentScope, entry.ownerUserId == start.owner else { return false }
         do {
-            switch action {
-            case .signIn:
-                // Per-session: late if the class has already started, present otherwise
-                let worstStatus = try await AttendanceService.shared.markKioskSignIn(entry: entry)
-                updateEntry(entry.studentId, status: worstStatus)
-
-            case .markLate:
-                try await AttendanceService.shared.markKioskAttendance(entry: entry, status: .late)
-                updateEntry(entry.studentId, status: .late)
-
-            case .markPresent:
-                try await AttendanceService.shared.markKioskAttendance(entry: entry, status: .present)
-                updateEntry(entry.studentId, status: .present, absenceInformed: nil)
-
-            case .markAbsent(let informed):
-                try await AttendanceService.shared.markKioskAttendance(
-                    entry: entry, status: .absent, absenceInformed: informed)
-                updateEntry(entry.studentId, status: .absent, absenceInformed: informed)
-
-            case .clearAttendance:
-                try await AttendanceService.shared.clearKioskAttendance(entry: entry)
-                updateEntry(entry.studentId, status: nil, absenceInformed: nil)
-
-            case .markDismissed:
-                // Record a dismissal for every session the student is in today,
-                // mirroring how markKioskAttendance iterates all sessions.
-                guard !entry.sessions.isEmpty else { return }
-                var lastDismissal: Dismissal? = nil
-                for session in entry.sessions {
-                    lastDismissal = try await AttendanceService.shared.recordDismissal(sessionId: session.id, studentId: entry.studentId)
-                }
-                updateEntry(entry.studentId, dismissedAt: lastDismissal?.dismissedAt ?? Date())
-
-            case .undoDismissal:
-                for session in entry.sessions {
-                    try await AttendanceService.shared.undoDismissal(sessionId: session.id, studentId: entry.studentId)
-                }
-                updateEntry(entry.studentId, dismissedAt: nil)
-
-            case .addLateReason(let reason):
-                try await AttendanceService.shared.markKioskAttendance(entry: entry, status: .late, lateReason: reason)
-                updateEntry(entry.studentId, lateReason: reason)
+            let saved = try await roster.save(entry, currentScope: { currentScope }) { entry in
+                try await perform(action, for: entry)
             }
-            staffNotice = nil
+            if saved { staffNotice = nil }
+            return saved
         } catch {
+            // A conflict or lost response needs a fresh observation before the next tap.
+            guard currentScope == start else { return false }
+            await load()
+            guard currentScope == start else { return false }
             if shouldPresentKioskErrorAlert(isAdminMode: isAdminMode) {
                 self.error = AppError("Action failed", underlyingError: error)
             } else {
                 staffNotice = kioskStudentFacingActionFailureNotice
             }
+            return false
+        }
+    }
+
+    private func perform(_ action: KioskAction, for entry: KioskEntry) async throws -> KioskRoster.Change? {
+        guard Self.isActionAuthorized(action, isAdminMode: isAdminMode) else { return nil }
+        guard !kioskActionRequiresUndo(action, for: entry) else {
+            error = AppError(kioskUndoRequiredNotice)
+            return nil
+        }
+        let service = AttendanceService.shared
+        switch action {
+        case .signIn:
+            guard entry.status == nil, !entry.isDismissed else { return nil }
+            return .attendance(try await service.signInKioskSessions(entry: entry))
+        case .markLate:
+            return .attendance(try await service.markKioskAttendance(entry: entry, status: .late))
+        case .markPresent:
+            return .attendance(try await service.markKioskAttendance(entry: entry, status: .present))
+        case .markAbsent(let informed):
+            return .attendance(try await service.markKioskAttendance(
+                entry: entry, status: .absent, absenceInformed: informed))
+        case .clearAttendance:
+            return .attendance(try await service.clearKioskAttendance(entry: entry))
+        case .markDismissed:
+            let times = try await entry.recordDismissals(using: service.recordDismissal)
+            return times.isEmpty ? nil : .dismissal(times)
+        case .undoDismissal:
+            guard entry.isDismissed else { return nil }
+            for session in entry.sessions {
+                try await service.undoDismissal(sessionId: session.id, studentId: entry.studentId)
+            }
+            return .dismissal([:])
+        case .addLateReason(let reason):
+            guard entry.status == .late else { return nil }
+            return .attendance(try await service.markKioskAttendance(
+                entry: entry, status: .late, lateReason: reason))
         }
     }
 
@@ -753,10 +640,11 @@ struct GlobalKioskView: View {
         guard !entry.isDismissed else {
             return "\(entry.fullName) — \(String(localized: "already dismissed"))"
         }
+        if let notice = entry.signInClosedNotice { return notice }
         switch entry.status {
         case nil:
-            await handle(.signIn, for: entry)
-            if let updated = entries.first(where: { $0.studentId == id }),
+            if await handle(.signIn, for: entry),
+               let updated = entries.first(where: { $0.studentId == id }), updated.isAttending,
                let status = updated.status {
                 let label = status == .late ? String(localized: "Late") : String(localized: "On Time")
                 return "\(updated.fullName) — \(label)"
@@ -773,38 +661,5 @@ struct GlobalKioskView: View {
         default:
             return "\(entry.fullName) — \(String(localized: "already signed in"))"
         }
-    }
-
-    private func updateEntry(
-        _ studentId: UUID,
-        status: AttendanceStatus?,
-        absenceInformed: Bool? = nil
-    ) {
-        if let i = entries.firstIndex(where: { $0.studentId == studentId }) {
-            entries[i].status = status
-            entries[i].markedAt = status == nil ? nil : Date()
-            if status == .absent {
-                entries[i].absenceInformed = absenceInformed
-            } else {
-                entries[i].absenceInformed = nil
-            }
-        }
-    }
-
-    private func updateEntry(_ studentId: UUID, dismissedAt: Date?) {
-        if let i = entries.firstIndex(where: { $0.studentId == studentId }) {
-            entries[i].dismissedAt = dismissedAt
-        }
-    }
-
-    private func updateEntry(_ studentId: UUID, lateReason: String?) {
-        if let i = entries.firstIndex(where: { $0.studentId == studentId }) {
-            entries[i].lateReason = lateReason
-        }
-    }
-
-    private func todayString() -> String {
-        let f = DateFormatter(); f.dateStyle = .full; f.timeStyle = .none
-        return f.string(from: Date())
     }
 }
