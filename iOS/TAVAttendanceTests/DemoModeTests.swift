@@ -1,3 +1,4 @@
+import CryptoKit
 import XCTest
 @testable import TAVAttendance
 
@@ -31,21 +32,50 @@ final class DemoModeTests: XCTestCase {
     }
 
     @MainActor
-    func testDemoKioskAcceptsAnyFourDigitsAndKeepsRealSettingsUntouched() {
+    func testDemoKioskAcceptsAnyFourDigitsAndKeepsRealSettingsUntouched() async throws {
         let keys = ["kioskPIN", "kioskLocked", "kioskFailedAttempts", "kioskLockoutUntil",
                     "kioskBiometricUnlock"]
         let realSettings = keys.map { UserDefaults.standard.object(forKey: $0) as? NSObject }
-        let realPIN = hashPIN("1234")
+        let key = SymmetricKey(size: .bits256)
+        let live = KioskPINStore { _ in key }
+        let liveStore = KioskPINStore.current
+        let realPIN = try await live.prepare("1234", salt: "fixture")
+        let demo = KioskPINStore(isDemo: true) { _ in
+            XCTFail("The demo must never request a Keychain key")
+            return key
+        }
         DemoMode.setActive(true, persist: false)
         DemoMode.resetKiosk()
+        XCTAssertFalse(KioskPINStore.current === liveStore)
 
         XCTAssertTrue(DemoMode.kioskDefaults.bool(forKey: "kioskLocked"))
+        let prepared = try await demo.prepare(realPIN, salt: "fixture")
+        XCTAssertEqual(prepared, realPIN)
+        let saved = try await demo.protect("9831", replacing: "0000", salt: "fixture")
+        XCTAssertEqual(saved, "0000")
+        let security = KioskSecurityState.shared
+        let previousUnlock = security.unlockID
+        security.isAdminUnlocked = true
+        DemoMode.kioskDefaults.set(false, forKey: "kioskLocked")
+        DemoMode.kioskDefaults.set(true, forKey: "kioskBiometricUnlock")
+        security.replacePIN(with: saved)
+        XCTAssertNotEqual(security.unlockID, previousUnlock)
+        XCTAssertFalse(security.allowsAdminActions)
+        XCTAssertTrue(DemoMode.kioskDefaults.bool(forKey: "kioskLocked"))
+        XCTAssertFalse(DemoMode.kioskDefaults.bool(forKey: "kioskBiometricUnlock"))
+        security.replacePIN(with: "")
+        XCTAssertTrue(security.allowsAdminActions)
+        XCTAssertFalse(DemoMode.kioskDefaults.bool(forKey: "kioskLocked"))
+        try await demo.validateForBiometrics(saved)
         for pin in ["0853", "9999", "0000", "1234"] {
-            XCTAssertTrue(kioskPINMatches(entered: pin, storedPIN: realPIN))
-            XCTAssertTrue(kioskPINMatches(entered: pin, storedPIN: ""))
+            for stored in [realPIN, ""] {
+                let accepted = try await demo.matches(entered: pin, storedPIN: stored, salt: "fixture")
+                XCTAssertTrue(accepted)
+            }
         }
         for pin in ["", "085", "08530", "abcd"] {
-            XCTAssertFalse(kioskPINMatches(entered: pin, storedPIN: realPIN))
+            let accepted = try await demo.matches(entered: pin, storedPIN: realPIN, salt: "fixture")
+            XCTAssertFalse(accepted)
         }
         DemoMode.kioskDefaults.set("changed-demo-pin", forKey: "kioskPIN")
         DemoMode.kioskDefaults.set(false, forKey: "kioskLocked")
@@ -53,11 +83,15 @@ final class DemoModeTests: XCTestCase {
         DemoMode.setActive(false, persist: false)
         DemoMode.resetKiosk()
 
+        XCTAssertTrue(KioskPINStore.current === liveStore)
         XCTAssertFalse(KioskSecurityState.shared.isAdminUnlocked)
         XCTAssertEqual(keys.map { UserDefaults.standard.object(forKey: $0) as? NSObject }, realSettings)
-        XCTAssertFalse(kioskPINMatches(entered: "0853", storedPIN: realPIN))
-        XCTAssertFalse(kioskPINMatches(entered: "0853", storedPIN: ""))
-        XCTAssertTrue(kioskPINMatches(entered: "1234", storedPIN: realPIN))
+        let wrong = try await live.matches(entered: "0853", storedPIN: realPIN, salt: "fixture")
+        let absent = try await live.matches(entered: "0853", storedPIN: "", salt: "fixture")
+        let correct = try await live.matches(entered: "1234", storedPIN: realPIN, salt: "fixture")
+        XCTAssertFalse(wrong)
+        XCTAssertFalse(absent)
+        XCTAssertTrue(correct)
     }
 
     func testSeedIsSafeAndComplete() {
@@ -675,5 +709,138 @@ extension DemoModeTests {
         try await auth.signOut()
         XCTAssertNil(Analytics.shared.role)
         XCTAssertTrue(FeatureFlagStore.shared.flags.isEmpty)
+    }
+}
+
+// MARK: - Live kiosk PIN storage
+
+extension DemoModeTests {
+    private var salt: String { "fixture-vendor" }
+    // Independent PBKDF2-HMAC-SHA256 vector for 0183, 10,000 rounds.
+    private var v1: String { "v1:79a5fd4f36f569ee511dde4183584140a1aa2655100775c869c9c8b10f4ac57f" }
+    private enum Failure: Error { case unavailable }
+
+    func testKioskPINPreferenceRejectsUnexpectedTypesAndUnicode() throws {
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: UUID().uuidString))
+        defer { defaults.removeObject(forKey: "kioskPIN") }
+        XCTAssertTrue(shouldLockKioskOnStart(storedPIN: kioskPINPreference(in: defaults)))
+        for value: Any in [Data(), ["pin": "0183"], 1234, "１２３４", "١٢٣٤", "v1:" + String(repeating: "A", count: 64),
+                           "v1:" + String(repeating: "ａ", count: 64)] {
+            defaults.set(value, forKey: "kioskPIN")
+            let raw = kioskPINPreference(in: defaults)
+            XCTAssertTrue(shouldLockKioskOnStart(storedPIN: raw))
+            XCTAssertEqual(storedKioskPINDisposition(raw), .requiresAuthenticatedReset)
+        }
+        defaults.set("", forKey: "kioskPIN")
+        XCTAssertEqual(kioskPINPreference(in: defaults), "")
+    }
+
+    @MainActor
+    func testMissingKioskPreferencesRequireAnAbsentDeviceKey() async throws {
+        let name = UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: name))
+        defer { defaults.removePersistentDomain(forName: name) }
+        let existing = KioskPINStore { _ in SymmetricKey(size: .bits256) }
+        let locked = KioskPINStore { _ in throw Failure.unavailable }
+        let fresh = KioskPINStore { access in
+            XCTAssertEqual(access, .read)
+            throw KioskPINStore.Failure.missingKey
+        }
+        for store in [existing, locked] {
+            await KioskPINStore.initializeIfNeeded(in: defaults, using: store)
+            XCTAssertNil(defaults.object(forKey: "kioskPIN"))
+        }
+        await KioskPINStore.initializeIfNeeded(in: defaults, using: fresh)
+        XCTAssertEqual(defaults.string(forKey: "kioskPIN"), "")
+        defaults.set("0183", forKey: "kioskPIN")
+        await KioskPINStore.initializeIfNeeded(in: defaults, using: fresh)
+        XCTAssertEqual(defaults.string(forKey: "kioskPIN"), "0183")
+    }
+
+    func testMigratesBothLegacyValuesAndReopensWithoutRewriting() async throws {
+        let key = SymmetricKey(size: .bits256)
+        let store = KioskPINStore { _ in key }
+        for old in ["0183", v1] {
+            let saved = try await store.prepare(old, salt: salt)
+            XCTAssertTrue(saved.hasPrefix("v2:"))
+            XCTAssertFalse(saved.contains(v1))
+            XCTAssertTrue(shouldLockKioskOnStart(storedPIN: saved))
+            let reopened = KioskPINStore { access in
+                XCTAssertEqual(access, .read, "Reopening must use the original key")
+                return key
+            }
+            let prepared = try await reopened.prepare(saved, salt: salt)
+            XCTAssertEqual(prepared, saved)
+            try await reopened.validateForBiometrics(saved)
+            let correct = try await reopened.matches(entered: "0183", storedPIN: saved, salt: salt)
+            let wrong = try await reopened.matches(entered: "0184", storedPIN: saved, salt: salt)
+            XCTAssertTrue(correct)
+            XCTAssertFalse(wrong)
+        }
+    }
+
+    func testKioskPINSetupAndChange() async throws {
+        let key = SymmetricKey(size: .bits256)
+        let store = KioskPINStore { _ in key }
+        let initial = try await store.protect("0922", replacing: "", salt: salt)
+        let changed = try await store.protect("7000", replacing: initial, salt: salt)
+        let old = try await store.matches(entered: "0922", storedPIN: changed, salt: salt)
+        let current = try await store.matches(entered: "7000", storedPIN: changed, salt: salt)
+        XCTAssertFalse(old)
+        XCTAssertTrue(current)
+    }
+
+    func testFailedWriteOrReadBackCannotProduceAReplacement() async throws {
+        let unavailable = KioskPINStore { access in
+            XCTAssertEqual(access, .freshSetup)
+            throw Failure.unavailable
+        }
+        let missing = try await unavailable.prepare("", salt: salt)
+        XCTAssertEqual(missing, "")
+        let setup = try? await unavailable.protect("0183", replacing: "", salt: salt)
+        XCTAssertNil(setup)
+        let malformed = KioskPINStore { access in
+            XCTAssertEqual(access, .migrate, "Only a fresh setup can replace malformed key material")
+            throw Failure.unavailable
+        }
+        let inconsistent = KioskPINStore { _ in SymmetricKey(size: .bits256) }
+        for old in ["0183", v1] {
+            let failedWrite = try? await malformed.prepare(old, salt: salt)
+            let failedReadBack = try? await inconsistent.prepare(old, salt: salt)
+            XCTAssertNil(failedWrite)
+            XCTAssertNil(failedReadBack, "A new key that cannot reopen the verifier must be rejected")
+        }
+    }
+
+    func testUnreadablePINBlocksUnlockBiometricsAndChanges() async throws {
+        let key = SymmetricKey(size: .bits256)
+        let store = KioskPINStore { _ in key }
+        let saved = try await store.prepare(v1, salt: salt)
+        var data = try XCTUnwrap(Data(base64Encoded: String(saved.dropFirst(3))))
+        XCTAssertEqual(data.count, 95)
+        let alphabet = Array("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/")
+        let lastDigit = try XCTUnwrap(saved.dropLast().last)
+        let index = try XCTUnwrap(alphabet.firstIndex(of: lastDigit))
+        let noncanonical = String(saved.dropLast(2)) + String(alphabet[index + 1]) + "="
+        data[0] ^= 1
+        let missingKey = KioskPINStore { access in
+            XCTAssertEqual(access, .read, "Never regenerate a missing key for an existing PIN")
+            throw Failure.unavailable
+        }
+        let otherKey = SymmetricKey(size: .bits256)
+        let restored = KioskPINStore { _ in otherKey }
+        for (reader, value) in [(missingKey, saved), (restored, saved),
+                                (store, "v2:" + data.base64EncodedString()), (store, "v2:broken"),
+                                (store, noncanonical), (store, "v3:unknown"), (store, "damaged")] {
+            let prepared = try? await reader.prepare(value, salt: salt)
+            let match = try? await reader.matches(entered: "0183", storedPIN: value, salt: salt)
+            let biometric: Void? = try? await reader.validateForBiometrics(value)
+            let change = try? await reader.protect("0000", replacing: value, salt: salt)
+            XCTAssertNil(prepared)
+            XCTAssertNil(match)
+            XCTAssertNil(biometric)
+            XCTAssertNil(change)
+            XCTAssertTrue(shouldLockKioskOnStart(storedPIN: value))
+        }
     }
 }

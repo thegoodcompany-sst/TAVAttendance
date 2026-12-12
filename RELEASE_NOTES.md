@@ -30,10 +30,18 @@
   Dismissal notices, acknowledgements and family disclosures omit Study Space.
 - iOS and Android load eligible kiosk classes and rosters together. The kiosk
   stays online-only. Android now confirms corrections to On Time. Native
-  refreshes preserve saves in progress. Android checks kiosk PINs off the
-  main thread. The iOS enrolment lists and CSV export do less repeated work.
+  refreshes preserve saves in progress. The iOS enrolment lists and CSV
+  export do less repeated work.
+- Both apps encrypt kiosk PIN verifiers with a device key from iOS Keychain
+  or Android Keystore. Upgrades keep the existing PIN and lockout. PIN checks
+  run off the main thread. Unreadable credentials keep the kiosk locked.
+  Android asks for a fresh device unlock after an account change, restoring
+  the app or returning from the background. Unlocking restores the previous
+  screen. A confirmed sign-out resets an unsupported unlock method.
 - iOS uses native sign-in and late-reason forms, kiosk search and a selection
   bar above the keyboard. Long names have room above the attendance buttons.
+  The PIN keypad uses system buttons. Saving a PIN relocks the kiosk,
+  including in the demo.
   The dismissal prompt counts only eligible students.
   Students whose attendance or dismissal failed to save stay selected for review.
   Changing accounts or backgrounding the app invalidates unfinished unlocks.
@@ -47,17 +55,26 @@
   sends up to 500 edits per batch and preserves unacknowledged work. Permanent
   rejections stay visible even after an interrupted correction or clear.
   Both mobile apps keep a class open while this device has pending marks.
+  Signing out from a locked app or a staff account with saved marks asks
+  for confirmation before discarding offline work.
   iOS can retry a failed account check without losing offline attendance.
 - The Linux station verifies its account, renews expired sessions and streams
   tap results to the display. NFC remains on hold.
 - The staff guide and pilot checklist use invented demo data. The web and iOS
   demos reset separately. CSV import verifies consent and saves up to 100
-  records per request. Each invalid row gets its own explanation. Result
-  uploads can recover after an interrupted save.
+  records per request. Staff can correct just the rejected rows, review
+  them and retry. Imports, student changes, invitations and result uploads
+  skip a second page load. Result uploads can recover after an interrupted save.
 - Updated web dependencies, Android build tools and iPad build checks.
   CI now checks access rules, migrations, client boundaries, release inputs,
-  browser behavior, and races between attendance updates and class closure.
-  The rollout of 062–075 and device checks are tracked in [HUMANS.md](HUMANS.md).
+  database dependencies and races between attendance updates and class closure.
+  Browser checks cover keyboard use, import recovery and the compressed
+  JavaScript size of seven routes.
+- Storage cleanup verifies that abandoned uploads are gone before removing
+  their tracking records. Stalled folders leave the job available for retry.
+  Empty folders need fewer requests.
+
+The rollout of 062–075 and device checks are tracked in [HUMANS.md](HUMANS.md).
 
 ## 1.1.3 — 2026-08-17
 

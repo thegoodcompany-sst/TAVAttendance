@@ -1,23 +1,21 @@
 import SwiftUI
 
-/// The selectable tabs in the admin tab bar. Backed by `Int` so it can drive
-/// a `TabView(selection:)` binding directly.
 enum AppTab: Int {
     case classes = 0
     case students = 1
     case signIn = 2
 }
 
-/// Lightweight, app-wide router used by App Intents (Siri) to switch the admin
-/// tab bar to a given tab when the app is opened by an intent.
-///
-/// `OpenKioskIntent` sets `selectedTab` on the main actor; `AdminTabView` binds
-/// its `TabView(selection:)` to this value so the change takes effect immediately.
 @MainActor
 final class KioskRouter: ObservableObject {
     static let shared = KioskRouter()
     @Published var selectedTab: AppTab = .classes
     private init() {}
+}
+
+// Empty means explicitly unconfigured. Missing preferences need a Keychain check.
+func kioskPINPreference(in defaults: UserDefaults = DemoMode.kioskDefaults) -> String {
+    defaults.object(forKey: "kioskPIN") as? String ?? "invalid"
 }
 
 /// Process-local kiosk authorization shared with App Intents. A configured PIN
@@ -28,9 +26,10 @@ final class KioskSecurityState: ObservableObject {
     @Published var isAdminUnlocked = false
     private(set) var unlockID = UUID()
 
-    var allowsAppIntents: Bool {
-        Self.allowsAppIntents(
-            hasConfiguredPIN: !(DemoMode.kioskDefaults.string(forKey: "kioskPIN") ?? "").isEmpty,
+    var allowsAdminActions: Bool {
+        guard let pin = DemoMode.kioskDefaults.object(forKey: "kioskPIN") as? String else { return false }
+        return Self.allowsAppIntents(
+            hasConfiguredPIN: !pin.isEmpty,
             isAdminUnlocked: isAdminUnlocked
         )
     }
@@ -48,9 +47,17 @@ final class KioskSecurityState: ObservableObject {
         isAdminUnlocked = false
     }
 
+    func replacePIN(with verifier: String) {
+        revoke()
+        let defaults = DemoMode.kioskDefaults
+        defaults.set(false, forKey: "kioskBiometricUnlock")
+        defaults.set(!verifier.isEmpty, forKey: "kioskLocked")
+        defaults.set(verifier, forKey: "kioskPIN")
+    }
+
     func relockIfConfigured() {
         revoke()
-        let hasConfiguredPIN = !(DemoMode.kioskDefaults.string(forKey: "kioskPIN") ?? "").isEmpty
+        let hasConfiguredPIN = !kioskPINPreference().isEmpty
         guard hasConfiguredPIN else { return }
         DemoMode.kioskDefaults.set(true, forKey: "kioskLocked")
     }

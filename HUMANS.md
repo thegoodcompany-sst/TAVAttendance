@@ -41,7 +41,7 @@ Dated checks describe that day only. Earlier receipts are in Git at
   the centre iPad. Verify admin coverage, device lock, Guided Access and a
   staff-only kiosk PIN. The PIN leaves a full admin session on the device.
   Resolve the remaining risk with a restricted kiosk identity and server
-  permissions. Check hardware-backed PIN storage on both platforms.
+  permissions. Confirm the device protections available for each kiosk key.
 - [ ] **§54b** Resolve §62–§64 and prove a delayed offline mark cannot replace
   a newer correction on the installed build. Run the
   [pre-pilot checklist](docs/test-kit/PRE_PILOT_CHECKLIST.md) with the desk,
@@ -120,8 +120,8 @@ Dated checks describe that day only. Earlier receipts are in Git at
   066 (web account details), 067 (student imports), 068 (dismissal safety),
   069 (app health), 070 (role checks), 071 (attendance trends), 072
   (client access), 073 (tutor and substitute checks), 074 (staff dashboard)
-  and 075 (preserve hidden notes) in order. Save the existing grants on profiles, grades
-  and dismissals before 072 so a rollback preserves prior access.
+  and 075 (preserve hidden notes) in order. Save the existing grants on
+  profiles, grades and dismissals before 072 so a rollback preserves prior access.
   Verify protected production reports and run Advisor watch for
   the reviewed commit. Leave 059 on hold.
   Compare a busy class arrival on real iPad and Android devices, check
@@ -136,8 +136,11 @@ Use disposable fixtures and authorized test accounts for signed-in checks.
   install, launch and staff sign-in through TestFlight and Firebase. The 1.1.3
   uploads did not prove installation. Legacy iOS build 3 failed kiosk writes.
   Exercise the Android kiosk, parent screens and notification delivery.
-- [ ] **§12, §33** On hardware, verify the existing kiosk PIN after upgrade
-  and recovery after restore. Test all seven Siri shortcuts as admin, including
+- [ ] **§12, §33** On spare devices, verify the existing kiosk PIN and failed
+  attempts survive the upgrade. Confirm that losing the key keeps admin
+  controls locked. Test iOS owner recovery. Agree on a supervised Android
+  recovery plan first. Preserve any pending attendance. Verify biometric opt-in
+  after changing the PIN. Test all seven Siri shortcuts as admin, including
   absence confirmation, spoken counts and kiosk launch. Check signed-out and
   non-admin refusals.
 - [ ] **§38 (Android), §44, §45** Securely back up Android signing materials.
@@ -147,7 +150,11 @@ Use disposable fixtures and authorized test accounts for signed-in checks.
 - [ ] **§83 · 2026-09-20** Duo checks covered signed-out layouts only. Arrange
   signed-in test sessions on a Mac for admins, tutors and parents. Check
   folding, split views, bulk actions, errors, recovery and replay. Verify camera permission,
-  QR and biometrics on hardware.
+  QR and biometrics on hardware. Test interrupted prompts, account changes
+  and a fresh unlock with strong biometrics on Android 8–10 and the combined
+  device credential prompt on Android 11 or later. On an Android 8 device
+  previously set up with only a passcode, confirm password access after
+  signing out. Cancel sign-out with offline marks and check they still sync.
 - [ ] **§85 · 2026-10-19** Install the fix on the presentation device. In the
   iOS demo, tap the lock, cancel, unlock, confirm ADMIN, relock and test a
   different four-digit entry. Keep this check isolated from real kiosk access.

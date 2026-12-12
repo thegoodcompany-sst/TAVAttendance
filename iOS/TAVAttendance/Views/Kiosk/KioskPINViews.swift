@@ -4,12 +4,11 @@ import SwiftUI
 struct KioskSettingsSheet: View {
     @Binding var storedPIN: String
     @Binding var isLocked: Bool
+    var onPINUnavailable: (() -> Void)? = nil
     @Environment(\.dismiss) private var dismiss
     @State private var showPINSetup = false
     @AppStorage("kioskBiometricUnlock", store: DemoMode.kioskDefaults) private var kioskBiometricUnlock = false
 
-    // SECURITY: Change PIN / Remove PIN both re-authenticate against the current PIN
-    // before taking effect, so reaching this sheet is not enough to alter the PIN.
     private enum SecureAction { case change, remove }
     @State private var challenge: SecureAction? = nil
 
@@ -19,7 +18,7 @@ struct KioskSettingsSheet: View {
                 Form {
                     Section {
                         if storedPIN.isEmpty {
-                            Label("No PIN set — kiosk is unlocked", systemImage: "lock.open")
+                            Label("No PIN set. Kiosk is unlocked.", systemImage: "lock.open")
                                 .foregroundStyle(.secondary)
                             Button("Set Kiosk PIN…") { showPINSetup = true }
                         } else {
@@ -37,7 +36,7 @@ struct KioskSettingsSheet: View {
                     } header: {
                         Text("Kiosk Lock")
                     } footer: {
-                        Text("When locked the tab bar is hidden and only the sign-in grid is shown. Tap the lock icon and enter the PIN to unlock and access admin controls.")
+                        Text("Saving a PIN locks the kiosk. Hold the lock icon and enter the PIN to return to admin controls.")
                     }
 
                     if !storedPIN.isEmpty,
@@ -49,22 +48,32 @@ struct KioskSettingsSheet: View {
                         }
                     }
                 }
+                .disabled(challenge != nil)
+                .accessibilityHidden(challenge != nil)
 
-                // Re-authentication overlay for the destructive PIN actions.
                 if let action = challenge {
-                    // Recovery is intentionally unavailable here. Changing/removing a valid
-                    // PIN still requires that PIN; the device-owner reset path lives only on
-                    // the locked kiosk recovery screen.
-                    PINUnlockOverlay(storedPIN: storedPIN) { success in
+                    // Only the locked kiosk can offer device-owner recovery.
+                    let expectedPIN = storedPIN
+                    PINUnlockOverlay(storedPIN: expectedPIN, onPINUnavailable: onPINUnavailable) { success in
                         challenge = nil
-                        guard success else { return }
+                        guard success, storedPIN == expectedPIN else { return }
                         switch action {
                         case .change: showPINSetup = true
-                        case .remove: storedPIN = ""; isLocked = false
+                        case .remove:
+                            KioskSecurityState.shared.replacePIN(with: "")
                         }
                     }
                     .zIndex(10)
                     .transition(.opacity)
+                }
+            }
+            .onChange(of: storedPIN) { _, pin in
+                challenge = nil
+                showPINSetup = false
+                if !pin.isEmpty && !isLocked {
+                    KioskSecurityState.shared.revoke()
+                    isLocked = true
+                    dismiss()
                 }
             }
             .navigationTitle("Kiosk Settings")
@@ -72,23 +81,29 @@ struct KioskSettingsSheet: View {
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) { Button("Done") { dismiss() } }
             }
-            .sheet(isPresented: $showPINSetup) {
-                PINSetupSheet(storedPIN: $storedPIN)
+            .sheet(isPresented: $showPINSetup, onDismiss: {
+                if isLocked { dismiss() }
+            }) {
+                PINSetupSheet(storedPIN: $storedPIN, onPINUnavailable: onPINUnavailable) { verifier in
+                    KioskSecurityState.shared.replacePIN(with: verifier)
+                    showPINSetup = false
+                }
             }
         }
     }
 }
 
-// MARK: - PIN setup (custom number pad)
-
 struct PINSetupSheet: View {
     @Binding var storedPIN: String
+    let onPINUnavailable: (() -> Void)?
+    let onSave: (String) -> Void
     @Environment(\.dismiss) private var dismiss
 
     @State private var firstPIN = ""
     @State private var secondPIN = ""
     @State private var step = 1
     @State private var error = ""
+    @State private var saving: Task<Void, Never>?
 
     private var current: String { step == 1 ? firstPIN : secondPIN }
 
@@ -101,21 +116,14 @@ struct PINSetupSheet: View {
                             Text(step == 1 ? "Choose a 4-digit PIN" : "Confirm your PIN")
                                 .font(.title2.bold())
 
-                            HStack(spacing: 20) {
-                                ForEach(0..<4) { i in
-                                    Circle()
-                                        .fill(current.count > i ? Color.accentColor : Color(.systemGray4))
-                                        .frame(width: 18, height: 18)
-                                }
-                            }
+                            PINDigits(count: current.count, filled: .accentColor, empty: Color(.systemGray4))
 
                             if !error.isEmpty {
                                 Text(error).foregroundStyle(.red).font(.subheadline)
                             }
                         }
 
-                        numPad(tint: .accentColor) { digit in append(digit) } onDelete: { deleteLast() }
-
+                        PINKeypad(onDigit: append, onDelete: deleteLast)
                     }
                     .multilineTextAlignment(.center)
                     .padding(16)
@@ -124,10 +132,14 @@ struct PINSetupSheet: View {
                 }
             }
             .background(Color(.systemGroupedBackground).ignoresSafeArea())
+            .disabled(saving != nil)
+            .onDisappear { saving?.cancel() }
             .navigationTitle(storedPIN.isEmpty ? "Set PIN" : "Change PIN")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
-                ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } }
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Cancel") { saving?.cancel(); dismiss() }
+                }
             }
         }
     }
@@ -152,22 +164,58 @@ struct PINSetupSheet: View {
     }
 
     private func confirm() {
-        if firstPIN == secondPIN { storedPIN = hashPIN(firstPIN); dismiss() }
-        else { error = "PINs don't match — try again"; firstPIN = ""; secondPIN = ""; step = 1 }
+        guard firstPIN == secondPIN else {
+            error = "PINs don’t match. Try again."
+            firstPIN = ""
+            secondPIN = ""
+            step = 1
+            return
+        }
+        let original = storedPIN
+        let unlockID = KioskSecurityState.shared.unlockID
+        let store = KioskPINStore.current
+        saving = Task {
+            defer { saving = nil }
+            let value = try? await store.protect(firstPIN, replacing: original, salt: kioskPINSalt)
+            guard !Task.isCancelled, KioskPINStore.current === store,
+                  KioskSecurityState.shared.unlockID == unlockID,
+                  storedPIN == original else { return }
+            guard let value else {
+                if !original.isEmpty { onPINUnavailable?() }
+                error = "Couldn't save the PIN. Try again."
+                secondPIN = ""
+                return
+            }
+            onSave(value)
+        }
     }
 }
 
-// MARK: - PIN unlock overlay
+private struct PINDigits: View {
+    let count: Int
+    let filled: Color
+    let empty: Color
+
+    var body: some View {
+        HStack(spacing: 20) {
+            ForEach(0..<4) { index in
+                Circle()
+                    .fill(index < count ? filled : empty)
+                    .frame(width: 18, height: 18)
+            }
+        }
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("PIN")
+        .accessibilityValue("\(count) of 4 digits entered")
+    }
+}
 
 struct PINUnlockOverlay: View {
     let storedPIN: String
-    // Recovery returns true only after the caller has authenticated the device owner.
-    // Keeping the result async prevents the overlay from clearing lockout counters before
-    // LocalAuthentication has actually succeeded.
+    // Clear the lockout only after device-owner authentication succeeds.
     var onReset: (() async -> Bool)? = nil
+    var onPINUnavailable: (() -> Void)? = nil
     var recoveryRequired = false
-    // Kiosk-settings opt-in: offers Face ID/Touch ID as an alternative door. Success
-    // does not touch the PIN failure counters — it's simply another way in.
     var allowBiometric = false
     let onDone: (Bool) -> Void
 
@@ -178,7 +226,8 @@ struct PINUnlockOverlay: View {
     @State private var entered = ""
     @State private var error = ""
     @State private var secondsRemaining: Int = 0
-    @State private var isResetting = false
+    @State private var pending: Task<Void, Never>?
+    @State private var pinUnavailable = false
 
     private var isLockedOut: Bool {
         !DemoMode.isActive && isKioskUnlockBlocked(lockoutUntil: lockoutUntil, now: Date().timeIntervalSince1970)
@@ -204,16 +253,18 @@ struct PINUnlockOverlay: View {
                             Text("Admin Access")
                                 .font(.largeTitle.bold())
                                 .foregroundStyle(.white)
-                            Text(recoveryRequired
+                            Text(recoveryRequired || pinUnavailable
                                  ? "Saved PIN needs secure recovery"
                                  : (isLockedOut ? "Too many attempts" : "Enter PIN to unlock"))
                                 .font(.subheadline)
                                 .foregroundStyle(.white.opacity(0.7))
                         }
 
-                        if recoveryRequired {
+                        if recoveryRequired || pinUnavailable {
                             VStack(spacing: 16) {
-                                Text("Authenticate with the device passcode or biometrics to reset this damaged PIN.")
+                                Text(onReset == nil
+                                     ? "Couldn't read the saved PIN. Lock the kiosk for recovery."
+                                     : "Couldn't read the saved PIN. Authenticate with the device passcode or biometrics to reset it.")
                                     .multilineTextAlignment(.center)
                                     .foregroundStyle(.white.opacity(0.8))
                                 authenticatedResetButton("Reset with Device Authentication")
@@ -227,45 +278,29 @@ struct PINUnlockOverlay: View {
                                     .foregroundStyle(.orange)
                                 Button("Cancel") { onDone(false) }
                                     .foregroundStyle(.white.opacity(0.7))
-                                authenticatedResetButton("Forgot PIN — Reset Kiosk")
+                                authenticatedResetButton("Reset PIN")
                                     .padding(.top, 8)
                             }
                         } else {
-                            HStack(spacing: 20) {
-                                ForEach(0..<4) { i in
-                                    Circle()
-                                        .fill(entered.count > i ? Color.white : Color.white.opacity(0.3))
-                                        .frame(width: 18, height: 18)
-                                }
-                            }
+                            PINDigits(count: entered.count, filled: .white, empty: .white.opacity(0.3))
 
                             if !error.isEmpty {
                                 Text(error).foregroundStyle(.red).font(.subheadline)
                             }
 
-                            numPad(tint: .white,
-                                   onDigit: { digit in appendUnlock(digit) },
-                                   onDelete: { if !entered.isEmpty { entered.removeLast() } },
-                                   leading: { AnyView(
-                                       Button("Cancel") { onDone(false) }
-                                           .foregroundStyle(.white.opacity(0.7))
-                                           .lineLimit(1)
-                                           .minimumScaleFactor(0.5)
-                                           .frame(maxWidth: .infinity, minHeight: 64)
-                                   ) })
+                            PINKeypad(
+                                onDigit: appendUnlock,
+                                onDelete: { if !entered.isEmpty { entered.removeLast() } },
+                                onCancel: { onDone(false) }
+                            )
+                            .environment(\.colorScheme, .dark)
 
                             // No auto-prompt: the overlay can be opened accidentally by a student,
                             // so biometrics require an explicit tap.
                             if allowBiometric,
                                let name = Biometrics.biometryName(policy: .deviceOwnerAuthenticationWithBiometrics) {
                                 Button {
-                                    Task {
-                                        if await Biometrics.authenticate(
-                                            reason: "Unlock kiosk admin mode",
-                                            policy: .deviceOwnerAuthenticationWithBiometrics) {
-                                            onDone(true)
-                                        }
-                                    }
+                                    verify(biometric: true)
                                 } label: {
                                     Label("Unlock with \(name)",
                                           systemImage: name == "Touch ID" ? "touchid" : "faceid")
@@ -281,6 +316,8 @@ struct PINUnlockOverlay: View {
                 }
             }
         }
+        .disabled(pending != nil)
+        .onDisappear { pending?.cancel() }
         .onAppear { tick() }
         .onReceive(Timer.publish(every: 1, on: .main, in: .common).autoconnect()) { _ in tick() }
     }
@@ -294,18 +331,16 @@ struct PINUnlockOverlay: View {
     private func authenticatedResetButton(_ title: String) -> some View {
         if let onReset {
             Button(title, role: .destructive) {
-                isResetting = true
-                Task {
+                pending = Task {
+                    defer { pending = nil }
                     let didReset = await onReset()
                     if didReset {
                         failedAttempts = 0
                         lockoutUntil = 0
                     }
-                    isResetting = false
                 }
             }
             .foregroundStyle(.red)
-            .disabled(isResetting)
         }
     }
 
@@ -313,22 +348,45 @@ struct PINUnlockOverlay: View {
         guard !isLockedOut, entered.count < 4 else { return }
         error = ""
         entered += d
-        if entered.count == 4 {
-            if DemoMode.isActive {
-                onDone(kioskPINMatches(entered: entered, storedPIN: storedPIN))
+        if entered.count == 4 { verify(biometric: false) }
+    }
+
+    private func verify(biometric: Bool) {
+        guard !isLockedOut, pending == nil else { return }
+        let unlockID = KioskSecurityState.shared.unlockID
+        let store = KioskPINStore.current
+        pending = Task {
+            defer { pending = nil }
+            let matches: Bool
+            do {
+                if biometric {
+                    guard allowBiometric, await Biometrics.authenticate(
+                        reason: "Unlock kiosk admin mode",
+                        policy: .deviceOwnerAuthenticationWithBiometrics),
+                        !Task.isCancelled, KioskSecurityState.shared.unlockID == unlockID else { return }
+                    try await store.validateForBiometrics(storedPIN)
+                    matches = true
+                } else {
+                    matches = try await store.matches(
+                        entered: entered, storedPIN: storedPIN, salt: kioskPINSalt)
+                }
+            } catch {
+                guard !Task.isCancelled, KioskPINStore.current === store,
+                      KioskSecurityState.shared.unlockID == unlockID else { return }
+                pinUnavailable = true
+                onPINUnavailable?()
                 return
             }
-            let now = Date().timeIntervalSince1970
-            let current = KioskPINLockoutState(
-                failedAttempts: failedAttempts,
-                lockoutUntil: lockoutUntil
-            )
-            // Constant-time compare of the derived hash (not the short PIN itself).
-            let matches = kioskPINMatches(entered: entered, storedPIN: storedPIN)
+            guard !Task.isCancelled, KioskPINStore.current === store,
+                  KioskSecurityState.shared.unlockID == unlockID, !isLockedOut else { return }
+            if biometric || DemoMode.isActive {
+                onDone(matches)
+                return
+            }
             let (next, result) = evaluateKioskPINAttempt(
                 pinMatches: matches,
-                state: current,
-                now: now
+                state: KioskPINLockoutState(failedAttempts: failedAttempts, lockoutUntil: lockoutUntil),
+                now: Date().timeIntervalSince1970
             )
             failedAttempts = next.failedAttempts
             lockoutUntil = next.lockoutUntil
@@ -347,48 +405,73 @@ struct PINUnlockOverlay: View {
         }
     }
 }
-func numPad(
-    tint: Color,
-    onDigit: @escaping (String) -> Void,
-    onDelete: @escaping () -> Void,
-    leading: (() -> AnyView)? = nil
-) -> some View {
-    let rows: [[String]] = [["1","2","3"],["4","5","6"],["7","8","9"]]
-    return VStack(spacing: 12) {
-        ForEach(rows.indices, id: \.self) { i in
-            HStack(spacing: 12) {
-                ForEach(rows[i], id: \.self) { d in
-                    padKey(d, tint: tint, action: { onDigit(d) })
+
+private struct PINKeypad: View {
+    let onDigit: (String) -> Void
+    let onDelete: () -> Void
+    var onCancel: (() -> Void)?
+
+    var body: some View {
+        #if compiler(>=6.2)
+        if #available(iOS 26.0, *) {
+            GlassEffectContainer(spacing: 0) {
+                keys.buttonStyle(.glass)
+            }
+        } else {
+            keys.buttonStyle(.bordered)
+        }
+        #else
+        keys.buttonStyle(.bordered)
+        #endif
+    }
+
+    private var keys: some View {
+        Grid(horizontalSpacing: 8, verticalSpacing: 12) {
+            ForEach(0..<3) { row in
+                GridRow {
+                    ForEach(1...3, id: \.self) { column in
+                        digit(String(row * 3 + column))
+                    }
                 }
             }
-        }
-        HStack(spacing: 12) {
-            if let l = leading {
-                l()
-            } else {
-                Color.clear.frame(maxWidth: .infinity).frame(height: 64)
+            GridRow {
+                if let onCancel {
+                    Button(action: onCancel) {
+                        Text("Cancel")
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.65)
+                            .frame(maxWidth: .infinity, minHeight: 64)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                } else {
+                    Color.clear.frame(height: 64).accessibilityHidden(true)
+                }
+                digit("0")
+                Button(action: onDelete) {
+                    Label("Delete", systemImage: "delete.left")
+                        .labelStyle(.iconOnly)
+                        .font(.title2)
+                        .frame(maxWidth: .infinity, minHeight: 64)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
             }
-            padKey("0", tint: tint, action: { onDigit("0") })
-            Button(action: onDelete) {
-                Image(systemName: "delete.left")
-                    .font(.title2)
-                    .frame(maxWidth: .infinity, minHeight: 64)
-                    .foregroundStyle(tint)
-            }
-            .buttonStyle(.plain)
-            .accessibilityLabel("Delete")
         }
+        .controlSize(.large)
+        .frame(maxWidth: 272)
     }
-    .frame(maxWidth: 272)
-}
 
-func padKey(_ digit: String, tint: Color, action: @escaping () -> Void) -> some View {
-    Button(action: action) {
-        Text(digit)
-            .font(.title.weight(.light))
-            .frame(maxWidth: .infinity, minHeight: 64)
-            .background(tint.opacity(tint == .white ? 0.15 : 0.1), in: Circle())
-            .foregroundStyle(tint == .white ? Color.white : Color.primary)
+    private func digit(_ value: String) -> some View {
+        Button { onDigit(value) } label: {
+            Text(value)
+                .font(.title)
+                .foregroundStyle(.primary)
+                .lineLimit(1)
+                .minimumScaleFactor(0.6)
+                .frame(width: 34, height: 36)
+        }
+        .buttonBorderShape(.circle)
+        .frame(maxWidth: .infinity, minHeight: 64)
     }
-    .buttonStyle(.plain)
 }

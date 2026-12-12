@@ -98,6 +98,20 @@ struct TAVAttendanceApp: App {
     }
 }
 
+extension View {
+    func signOutConfirmation(isPresented: Binding<Bool>, account: AuthManager) -> some View {
+        confirmationDialog("Sign out and remove any unsynced marks from this device?",
+                           isPresented: isPresented, titleVisibility: .visible) {
+            Button("Sign Out and Remove Marks", role: .destructive) {
+                Task { try? await account.signOut() }
+            }
+            Button("Cancel", role: .cancel) {}
+        } message: {
+            Text("To keep your marks, cancel and sync attendance before signing out.")
+        }
+    }
+}
+
 private struct ProfileRecoveryView: View {
     let recovery: AuthManager.ProfileRecovery
     @EnvironmentObject private var authManager: AuthManager
@@ -118,12 +132,7 @@ private struct ProfileRecoveryView: View {
                     .buttonStyle(.borderedProminent)
             }
             Button("Sign Out", role: .destructive) { confirmingSignOut = true }
-                .confirmationDialog("Sign out and remove any unsynced marks from this device?",
-                                    isPresented: $confirmingSignOut, titleVisibility: .visible) {
-                    Button("Sign Out and Remove Marks", role: .destructive) {
-                        Task { try? await authManager.signOut() }
-                    }
-                }
+                .signOutConfirmation(isPresented: $confirmingSignOut, account: authManager)
         }
     }
 }
@@ -146,6 +155,7 @@ private struct PrivacyShield: View {
 
 private struct BiometricLockView: View {
     let sessionID: UUID
+    @State private var confirmingSignOut = false
     @Environment(\.scenePhase) private var scenePhase
     @EnvironmentObject private var authManager: AuthManager
 
@@ -167,10 +177,9 @@ private struct BiometricLockView: View {
             .buttonStyle(.borderedProminent)
             .disabled(authManager.deviceAccess.attempt != nil)
             Spacer()
-            Button("Sign Out", role: .destructive) {
-                Task { try? await authManager.signOut() }
-            }
-            .padding(.bottom, 32)
+            Button("Sign Out", role: .destructive) { confirmingSignOut = true }
+                .signOutConfirmation(isPresented: $confirmingSignOut, account: authManager)
+                .padding(.bottom, 32)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(.background)

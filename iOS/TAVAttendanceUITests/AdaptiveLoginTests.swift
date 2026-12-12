@@ -108,6 +108,20 @@ final class AdaptiveLoginTests: XCTestCase {
         unlock.tap()
         for digit in ["9", "8", "7", "6"] { app.buttons[digit].tap() }
         XCTAssertTrue(adminMode.waitForExistence(timeout: 5))
+
+        if actions.exists { actions.tap() }
+        app.buttons["Kiosk Settings"].tap()
+        let changePIN = app.buttons["Change PIN…"]
+        XCTAssertTrue(changePIN.waitForExistence(timeout: 5))
+        changePIN.tap()
+        XCTAssertTrue(app.staticTexts["Admin Access"].waitForExistence(timeout: 5))
+        for digit in ["1", "2", "3", "4"] { app.buttons[digit].tap() }
+        for prompt in ["Choose a 4-digit PIN", "Confirm your PIN"] {
+            XCTAssertTrue(app.staticTexts[prompt].waitForExistence(timeout: 5))
+            for digit in ["6", "5", "4", "3"] { app.buttons[digit].tap() }
+        }
+        XCTAssertTrue(unlock.waitForExistence(timeout: 8))
+        XCTAssertFalse(adminMode.exists)
     }
 
     private func reveal(_ element: XCUIElement, file: StaticString = #filePath, line: UInt = #line) {

@@ -1,6 +1,8 @@
 import CommonCrypto
+import CryptoKit
 import Foundation
 import Observation
+import Security
 import UIKit
 
 // MARK: - Stored PIN classification
@@ -12,22 +14,21 @@ enum StoredKioskPINDisposition: Equatable {
     case requiresAuthenticatedReset
 }
 
-/// Classifies persisted PIN data without changing it. Unknown or damaged values must fail
+/// Classifies a legacy PIN or an opened verifier. Unknown or damaged values must fail
 /// closed and can only be cleared after device-owner authentication.
 func storedKioskPINDisposition(_ storedPIN: String) -> StoredKioskPINDisposition {
     guard !storedPIN.isEmpty else { return .none }
-    if storedPIN.count == 67,
+    if storedPIN.utf8.count == 67,
        storedPIN.hasPrefix("v1:"),
-       storedPIN.dropFirst(3).allSatisfy(\.isHexDigit) {
+       storedPIN.utf8.dropFirst(3).allSatisfy({ (48...57).contains($0) || (97...102).contains($0) }) {
         return .currentHash
     }
-    if storedPIN.count == 4, storedPIN.allSatisfy(\.isNumber) {
+    if storedPIN.utf8.count == 4, storedPIN.utf8.allSatisfy({ (48...57).contains($0) }) {
         return .legacyPlaintext
     }
     return .requiresAuthenticatedReset
 }
 
-/// A configured PIN always starts locked. Empty storage leaves the kiosk unlocked (demo mode).
 func shouldLockKioskOnStart(storedPIN: String) -> Bool {
     !storedPIN.isEmpty
 }
@@ -115,21 +116,169 @@ func evaluateKioskPINAttempt(
     return (next, .incorrect(attemptsRemaining: attemptsLeft))
 }
 
-// MARK: - PIN hashing
+// MARK: - Kiosk PIN storage
 
-// Existing v1 hashes rely on the vendor identifier. A changed salt requires owner recovery.
-func hashPIN(_ pin: String) -> String {
-    let salt = (UIDevice.current.identifierForVendor?.uuidString ?? "tava-kiosk-fallback").utf8
-    var derived = [UInt8](repeating: 0, count: 32)
-    CCKeyDerivationPBKDF(
-        CCPBKDFAlgorithm(kCCPBKDF2),
-        pin, pin.utf8.count,
-        Array(salt), salt.count,
-        CCPseudoRandomAlgorithm(kCCPRFHmacAlgSHA256),
-        10_000,
-        &derived, derived.count
-    )
-    return "v1:" + derived.map { String(format: "%02x", $0) }.joined()
+// Existing v1 hashes use the original vendor identifier and fallback.
+@MainActor
+var kioskPINSalt: String {
+    UIDevice.current.identifierForVendor?.uuidString ?? "tava-kiosk-fallback"
+}
+
+/// Only the caller can commit a verified replacement to the kioskPIN preference.
+/// The actor never writes preferences or grants access after a view has gone away.
+actor KioskPINStore {
+    // Bind the mode before queuing work, even if the user signs out while it is pending.
+    private static let live = KioskPINStore { try deviceKey($0) }
+    private static let demo = KioskPINStore(isDemo: true) { _ in throw Failure.unavailable }
+    static var current: KioskPINStore { DemoMode.isActive ? demo : live }
+
+    private let isDemo: Bool
+    enum KeyAccess { case read, migrate, freshSetup }
+    private let loadKey: @Sendable (KeyAccess) throws -> SymmetricKey
+    private let prefix = "v2:"
+    enum Failure: Error { case unavailable, missingKey }
+
+    init(isDemo: Bool = false, loadKey: @escaping @Sendable (KeyAccess) throws -> SymmetricKey) {
+        self.isDemo = isDemo
+        self.loadKey = loadKey
+    }
+
+    @MainActor
+    static func initializeIfNeeded(
+        in defaults: UserDefaults = DemoMode.kioskDefaults,
+        using store: KioskPINStore = .current
+    ) async {
+        guard defaults.object(forKey: "kioskPIN") == nil,
+              await store.hasNoDeviceKey(),
+              !Task.isCancelled, defaults.object(forKey: "kioskPIN") == nil else { return }
+        defaults.set(false, forKey: "kioskBiometricUnlock")
+        defaults.set(false, forKey: "kioskLocked")
+        defaults.set("", forKey: "kioskPIN")
+    }
+
+    private func hasNoDeviceKey() -> Bool {
+        guard !isDemo else { return false }
+        do {
+            _ = try loadKey(.read)
+            return false
+        } catch Failure.missingKey {
+            return true
+        } catch {
+            return false
+        }
+    }
+
+    func prepare(_ storedPIN: String, salt: String) throws -> String {
+        guard !isDemo, !storedPIN.isEmpty else { return storedPIN }
+        if storedPIN.hasPrefix(prefix) {
+            _ = try open(storedPIN)
+            return storedPIN
+        }
+        switch storedKioskPINDisposition(storedPIN) {
+        case .legacyPlaintext: return try seal(hashPIN(storedPIN, salt: salt), access: .migrate)
+        case .currentHash: return try seal(storedPIN, access: .migrate)
+        case .none, .requiresAuthenticatedReset: throw Failure.unavailable
+        }
+    }
+
+    func protect(_ pin: String, replacing storedPIN: String, salt: String) throws -> String {
+        guard !isDemo else { return "0000" }
+        guard storedKioskPINDisposition(pin) == .legacyPlaintext else { throw Failure.unavailable }
+        if !storedPIN.isEmpty { _ = try open(storedPIN) }
+        return try seal(hashPIN(pin, salt: salt), access: storedPIN.isEmpty ? .freshSetup : .read)
+    }
+
+    func validateForBiometrics(_ storedPIN: String) throws {
+        guard !isDemo else { return }
+        _ = try open(storedPIN)
+    }
+
+    func matches(entered: String, storedPIN: String, salt: String) throws -> Bool {
+        if isDemo {
+            return entered.count == 4 && entered.utf8.allSatisfy { (48...57).contains($0) }
+        }
+        guard !storedPIN.isEmpty else { return false }
+        let verifier = try open(storedPIN)
+        return try constantTimeEqualHex(hashPIN(entered, salt: salt), verifier)
+    }
+
+    private func seal(_ verifier: String, access: KeyAccess) throws -> String {
+        let box = try AES.GCM.seal(Data(verifier.utf8), using: loadKey(access))
+        guard let combined = box.combined else { throw Failure.unavailable }
+        let value = prefix + combined.base64EncodedString()
+        // Read the key back before discarding the only copy of a legacy credential.
+        guard try constantTimeEqualHex(open(value), verifier) else { throw Failure.unavailable }
+        return value
+    }
+
+    private func open(_ value: String) throws -> String {
+        // A 12-byte nonce, 67-byte v1 verifier and 16-byte tag have one canonical encoding.
+        guard value.hasPrefix(prefix), value.utf8.count == prefix.utf8.count + 128 else {
+            throw Failure.unavailable
+        }
+        let encoded = String(value.dropFirst(prefix.count))
+        guard let data = Data(base64Encoded: encoded), data.count == 95,
+              data.base64EncodedString() == encoded else {
+            throw Failure.unavailable
+        }
+        let box = try AES.GCM.SealedBox(combined: data)
+        let bytes = try AES.GCM.open(box, using: loadKey(.read))
+        guard let verifier = String(data: bytes, encoding: .utf8),
+              storedKioskPINDisposition(verifier) == .currentHash else { throw Failure.unavailable }
+        return verifier
+    }
+
+    private static func deviceKey(_ access: KeyAccess) throws -> SymmetricKey {
+        let item: [String: Any] = [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: "com.tava.TAVAttendance.kiosk-pin",
+            kSecAttrAccount as String: "aes-gcm-v1"
+        ]
+        var query = item
+        query[kSecReturnData as String] = true
+        query[kSecMatchLimit as String] = kSecMatchLimitOne
+        var result: CFTypeRef?
+        let status = SecItemCopyMatching(query as CFDictionary, &result)
+        if status == errSecSuccess {
+            guard let data = result as? Data else { throw Failure.unavailable }
+            if data.count == 32 { return SymmetricKey(data: data) }
+            guard access == .freshSetup else { throw Failure.unavailable }
+        } else {
+            guard status == errSecItemNotFound else { throw Failure.unavailable }
+            guard access != .read else { throw Failure.missingKey }
+        }
+
+        let key = SymmetricKey(size: .bits256)
+        let attributes: [String: Any] = [
+            kSecAttrAccessible as String: kSecAttrAccessibleWhenUnlockedThisDeviceOnly,
+            kSecValueData as String: key.withUnsafeBytes { Data($0) }
+        ]
+        if status == errSecSuccess {
+            guard SecItemUpdate(item as CFDictionary, attributes as CFDictionary) == errSecSuccess else {
+                throw Failure.unavailable
+            }
+            return key
+        }
+        let add = item.merging(attributes) { _, value in value }
+        let added = SecItemAdd(add as CFDictionary, nil)
+        if added == errSecDuplicateItem { return try deviceKey(.read) }
+        guard added == errSecSuccess else { throw Failure.unavailable }
+        return key
+    }
+
+    private func hashPIN(_ pin: String, salt: String) throws -> String {
+        var derived = [UInt8](repeating: 0, count: 32)
+        let status = CCKeyDerivationPBKDF(
+            CCPBKDFAlgorithm(kCCPBKDF2),
+            pin, pin.utf8.count,
+            Array(salt.utf8), salt.utf8.count,
+            CCPseudoRandomAlgorithm(kCCPRFHmacAlgSHA256),
+            10_000,
+            &derived, derived.count
+        )
+        guard status == kCCSuccess else { throw Failure.unavailable }
+        return "v1:" + derived.map { String(format: "%02x", $0) }.joined()
+    }
 }
 
 /// Constant-time equality for PIN hash strings (mirrors Android MessageDigest.isEqual).
@@ -144,23 +293,6 @@ func constantTimeEqualHex(_ left: String, _ right: String) -> Bool {
         difference |= Int(leftByte ^ rightByte)
     }
     return difference == 0
-}
-
-/// The offline demo accepts any four digits; live kiosks verify the stored PIN.
-/// Legacy plaintext is migrated before unlock.
-func kioskPINMatches(entered: String, storedPIN: String) -> Bool {
-    if DemoMode.isActive {
-        return entered.count == 4 && entered.utf8.allSatisfy { (48...57).contains($0) }
-    }
-    switch storedKioskPINDisposition(storedPIN) {
-    case .currentHash:
-        return constantTimeEqualHex(hashPIN(entered), storedPIN)
-    case .legacyPlaintext:
-        // Migration path should re-hash before unlock; still compare closed if reached.
-        return constantTimeEqualHex(entered, storedPIN)
-    case .none, .requiresAuthenticatedReset:
-        return false
-    }
 }
 
 // MARK: - Kiosk load / refresh / empty-state policy

@@ -9,7 +9,7 @@ struct GlobalKioskView: View {
     @Environment(\.verticalSizeClass) private var verticalSizeClass
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
-    @AppStorage("kioskPIN", store: DemoMode.kioskDefaults) private var storedPIN = ""
+    @AppStorage("kioskPIN", store: DemoMode.kioskDefaults) private var pinPreference: String?
     @AppStorage("kioskLocked", store: DemoMode.kioskDefaults) private var isLocked = false
     @AppStorage("kioskBiometricUnlock", store: DemoMode.kioskDefaults) private var kioskBiometricUnlock = false
 
@@ -43,7 +43,12 @@ struct GlobalKioskView: View {
             : [GridItem(.adaptive(minimum: 160, maximum: 220), spacing: 16)]
     }
 
-    private var isAdminMode: Bool { !isLocked && (!storedPIN.isEmpty ? kioskSecurity.isAdminUnlocked : true) }
+    private var storedPIN: String {
+        get { kioskPINPreference() }
+        nonmutating set { pinPreference = newValue }
+    }
+
+    private var isAdminMode: Bool { !isLocked && kioskSecurity.allowsAdminActions }
 
     private var currentScope: KioskRoster.Scope? {
         AttendanceService.shared.currentUserId.map { KioskRoster.Scope(owner: $0, date: Date()) }
@@ -133,10 +138,11 @@ struct GlobalKioskView: View {
 
             if showPINEntry {
                 let unlockID = kioskSecurity.unlockID
-                PINUnlockOverlay(storedPIN: storedPIN, onReset: {
-                    await resetKioskPINAfterDeviceOwnerAuthentication(unlockID: unlockID)
+                let expectedPIN = storedPIN
+                PINUnlockOverlay(storedPIN: expectedPIN, onReset: {
+                    await resetKioskPINAfterDeviceOwnerAuthentication(unlockID: unlockID, expectedPIN: expectedPIN)
                 }, recoveryRequired: pinNeedsRecovery, allowBiometric: kioskBiometricUnlock) { success in
-                    guard showPINEntry, kioskSecurity.unlockID == unlockID else { return }
+                    guard showPINEntry, kioskSecurity.unlockID == unlockID, storedPIN == expectedPIN else { return }
                     withAnimation(.easeInOut(duration: 0.2)) { showPINEntry = false }
                     if success {
                         isLocked = false
@@ -145,6 +151,11 @@ struct GlobalKioskView: View {
                     } else {
                         kioskSecurity.revoke()
                     }
+                }
+                .id(expectedPIN)
+                .task {
+                    // A locked Keychain can become readable again without resetting the PIN.
+                    if pinNeedsRecovery { await preparePIN() }
                 }
                 .zIndex(10)
                 .transition(.opacity.animation(.easeInOut(duration: 0.2)))
@@ -155,26 +166,14 @@ struct GlobalKioskView: View {
         // `.task` re-locks it; process-local admin authorization already starts false.
         .toolbar(isAdminMode ? .visible : .hidden, for: .tabBar)
         .task(id: currentScope) {
-            // Migrate the one supported legacy representation. Unknown or damaged values
-            // remain configured and locked; the recovery overlay requires the device
-            // passcode/biometric before it will clear them.
-            switch storedKioskPINDisposition(storedPIN) {
-            case .legacyPlaintext:
-                storedPIN = hashPIN(storedPIN)
-                pinNeedsRecovery = false
-            case .requiresAuthenticatedReset:
-                pinNeedsRecovery = true
-                kioskSecurity.revoke()
-                isLocked = true
-                showPINEntry = true
-            case .none, .currentHash:
-                pinNeedsRecovery = false
-            }
             // The lock preference survives relaunch. Only the current unlock can bypass it.
             if shouldLockKioskOnStart(storedPIN: storedPIN) && !kioskSecurity.isAdminUnlocked {
                 isLocked = true
             }
             await load()
+        }
+        .task(id: scenePhase == .active ? storedPIN : nil) {
+            if scenePhase == .active { await preparePIN() }
         }
         .onReceive(autoRefresh) { _ in
             if roster.scope != currentScope {
@@ -227,7 +226,7 @@ struct GlobalKioskView: View {
             }
         }
         .onChange(of: scenePhase) { _, phase in
-            guard phase == .background, !storedPIN.isEmpty else { return }
+            guard phase == .background else { return }
             // A kiosk unlock is valid only while this app is in the foreground. Dismiss
             // privileged overlays before revoking the process-local authorization so none
             // can remain interactive when the app returns.
@@ -239,7 +238,10 @@ struct GlobalKioskView: View {
             kioskSecurity.relockIfConfigured()
         }
         .sheet(isPresented: $showSettings) {
-            KioskSettingsSheet(storedPIN: $storedPIN, isLocked: $isLocked)
+            KioskSettingsSheet(
+                storedPIN: Binding(get: { storedPIN }, set: { storedPIN = $0 }),
+                isLocked: $isLocked, onPINUnavailable: requirePINRecovery
+            )
         }
         .fullScreenCover(isPresented: $showStudySpace) {
             StudySpaceView()
@@ -615,16 +617,45 @@ struct GlobalKioskView: View {
     }
 
     @MainActor
-    private func resetKioskPINAfterDeviceOwnerAuthentication(unlockID: UUID) async -> Bool {
+    private func preparePIN() async {
+        await KioskPINStore.initializeIfNeeded()
+        guard !Task.isCancelled else { return }
+        let original = storedPIN
+        let scope = currentScope
+        guard !original.isEmpty, !DemoMode.isActive else {
+            if original.isEmpty { showPINEntry = false }
+            pinNeedsRecovery = false
+            return
+        }
+        let prepared = try? await KioskPINStore.current.prepare(original, salt: kioskPINSalt)
+        guard !Task.isCancelled, UIApplication.shared.applicationState == .active,
+              storedPIN == original, currentScope == scope, !DemoMode.isActive else { return }
+        guard let prepared else {
+            if !pinNeedsRecovery { requirePINRecovery() }
+            return
+        }
+        pinNeedsRecovery = false
+        if prepared != original { storedPIN = prepared }
+    }
+
+    private func requirePINRecovery() {
+        kioskSecurity.revoke()
+        isLocked = true
+        showSettings = false
+        pinNeedsRecovery = true
+        showPINEntry = true
+    }
+
+    @MainActor
+    private func resetKioskPINAfterDeviceOwnerAuthentication(unlockID: UUID, expectedPIN: String) async -> Bool {
         guard await Biometrics.authenticate(
             reason: "Authenticate to reset the kiosk PIN",
             policy: .deviceOwnerAuthentication
-        ), !Task.isCancelled, showPINEntry, kioskSecurity.unlockID == unlockID else { return false }
+        ), !Task.isCancelled, showPINEntry, kioskSecurity.unlockID == unlockID,
+           storedPIN == expectedPIN else { return false }
 
         pinNeedsRecovery = false
-        storedPIN = ""
-        kioskSecurity.isAdminUnlocked = true
-        isLocked = false
+        kioskSecurity.replacePIN(with: "")
         withAnimation(.easeInOut(duration: 0.2)) { showPINEntry = false }
         showPINResetAlert = true
         Analytics.shared.track(.ops, name: "admin_pin_reset")
