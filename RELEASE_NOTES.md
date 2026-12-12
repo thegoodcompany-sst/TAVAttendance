@@ -51,6 +51,13 @@
   CI now checks access rules, migrations, client boundaries, release inputs,
   browser behavior, and races between attendance updates and class closure.
   The rollout of 062–072 and device checks are tracked in [HUMANS.md](HUMANS.md).
+- Database grants: migration 073 revokes `TRUNCATE`, `REFERENCES` and
+  `TRIGGER` from `anon` and `authenticated` on every public table and view, and
+  removes them from the default privileges for future tables. RLS never applies
+  to `TRUNCATE`, so the old Supabase default ACL let either client role wipe a
+  whole table past every policy and trigger (review finding SEC-1). The
+  production security check now asserts this globally instead of for
+  `correction_requests` only.
 
 ## 1.1.3 — 2026-08-17
 
