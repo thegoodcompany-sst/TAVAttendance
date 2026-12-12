@@ -1,216 +1,50 @@
 # Release ledger
 
-This is the source draft for mobile release notes. Keep completed changes under
-`Unreleased`; the `release` skill audits them against Git before each release.
-
 ## Unreleased
 
-- Arrival station: keeps its refresh token and recovers a session that expired
-  after about an hour. A `401` tap now refreshes the token and retries once,
-  falling back to a password sign-in, instead of failing every tap until a
-  manual restart; three consecutive auth failures exit non-zero so systemd
-  restarts the daemon.
-
-- Web dev tooling: pin cross-spawn to 7.1.1 to fix CI audit advisories
-  GHSA-ghv9-86vm-4v8m and GHSA-w3gc-668g-rf8f.
-
-- Advisor watch: reviewed the 46 NEW production advisor findings from run
-  40274878700 (service-only RLS tables, self-guarding SECURITY DEFINER RPCs
-  and helpers, unindexed FKs, unused indexes), accepted them with documented
-  rationale, and pruned 19 stale baseline keys. No production schema change;
-  059/NFC was not applied.
-
-- iOS and Android offline sync telemetry counts each successful batch's size,
-  preventing chunked queues from inflating the health dashboard's pending total.
-
-- Web analytics shares one request-local attendance scan for monthly comparisons
-  and weekly trends, preserving each date window, RLS, and Study Space filters.
-
-- iOS test compilation disambiguates the attendance session model from Supabase's
-  auth session so retrospective-session and offline replay regressions can build together.
-
-- Web dev tooling: pin transitive Zod to 4.6.7 to address the high-severity
-  collection-validation memory exhaustion advisory (GHSA-mrhx-c7xc-m3w5)
-  reported by the CI dependency audit.
-
-- iOS offline replay binds ownership and RPC authorization to one immutable
-  session/token snapshot. Logout and account changes cancel captured queue drains
-  so they cannot continue as a subsequent account.
-
-- Web ZIP exports now paginate by ID (or feature-flag key) until an empty page,
-  preventing skipped records after concurrent deletions and truncation when the
-  hosted row cap is below 1,000. Existing projections and filters are preserved.
-
-- Web health charts now fetch all 14 displayed Singapore calendar days, including
-  early days previously shown as zero on Mondays. Comparison metrics retain their
-  current/previous calendar-week windows.
-
-- Web result-slip uploads preserve exact retry metadata after ambiguous saves,
-  including failed recovery lookups. Retry recovery prevents replacement uploads
-  while the outcome is uncertain; definite validation of the unchanged metadata
-  unlocks correction and Start over even after a lost response.
-
-- Web demo journals now validate tables, row shapes, counts and domain uniqueness
-  before application; query expansion budgets prevent small cookies from causing
-  disproportionate work. Invalid journals fall back atomically to the demo seed.
-  Demo writes enforce these limits before acceptance and return an explicit
-  error without losing prior edits, including for multi-table RPCs.
-
-- Web analytics uses ID cursors to avoid skipped or repeated attendance after
-  concurrent inserts/clears. Result-slip retries retain the prepared upload and
-  resume finalization after transport failures; expired/missing intents allow
-  read-only recovery of exact saved results. Lost Storage responses recover through
-  trusted verification, and parents can start over or change a rejected file.
-
-- Attendance eligibility checks now lock the session against concurrent closure,
-  including clears with no existing attendance row.
-- Native tutor offline sync sends at most 500 mutations per request and removes
-  only acknowledged mutation IDs. Permanent SQL rejections are isolated and
-  retained in the encrypted account queue with a reconciliation warning, so
-  unrelated attendance can sync; transport failures retain unacknowledged work.
-  Successful online corrections and clears remove the matching queued mutation,
-  including quarantine, without discarding newer queued edits.
-- Web monthly attendance comparisons and weekly trends now fetch all attendance
-  pages in unique ID order before calculating percentages. Page failures surface
-  as errors instead of displaying partial reports.
-- Web result-slip finalization skips Storage on finalized retries, preserves files
-  on validation/download failures, and caps validation at three attempts per upload.
-
-- Web dev tooling: pin vite to 8.1.6 (GHSA-587h-7wmj-h5pm in bundled
-  launch-editor) so the CI dependency audit passes again.
-- Web demo cookies now enforce encoded and decompressed journal size limits;
-  oversized journals fall back to the fresh demo seed.
-
-- iOS demo kiosk: tap the lock icon and enter any four-digit PIN (including
-  `0853`) to unlock. Demo lock settings reset with the demo and never modify
-  the real kiosk PIN or lockout counters. Exiting the demo revokes its admin
-  unlock.
-
-- iOS demo mode works in airplane mode from a cold launch. The launch spinner
-  is capped at 3 s, so the sign-in screen appears even when a stored session
-  can't refresh offline. A missing Supabase config no longer crashes at launch.
-  New offline end-to-end test (every request forced to fail, zero attempts).
-  CI builds the iPad target in Release.
-
-- Demo mode now looks like the normal app. Removed all Easter-egg UI (check-in
-  banners, confetti, emoji and fun-fact cards). Lauren Tan, Brian Chew, Agrim
-  Singh and Nick Chan stay on the demo roster as ordinary students. The Demo
-  badge and its reset/exit menu stay.
-
-- Demo mode on iOS and web: signing in as `demo@thegoodcompanysg.dev` runs
-  the app against an on-device, invented dataset and never contacts Supabase.
-  It has a Demo badge with reset, sign-out resets the data, and it includes
-  familiar names (Lauren Tan, Brian Chew, Agrim Singh, Nick Chan) on the
-  roster. No backend or schema change. CI now also builds iOS for an iPad simulator. See
-  `docs/DEMO_MODE.md`.
-
-- Bump web `next` and `eslint-config-next` to `16.3.8` (GHSA-cjq9-62q9-8jv4)
-  and pin `sharp` to `^0.35.5` (GHSA-wq5f-xc86-pv6w) and `source-map-js` to
-  `^1.2.2` (GHSA-68fv-2mgg-jv7q) so `bun audit --audit-level=high` clears
-  the patchable advisories.
-- Close missing-profile authorization bypasses in database RPCs: role checks
-  return false when the caller has no profile, analytics rejects a missing
-  role, and class summaries require a current tutor role as well as an
-  assignment (migration 061). Preserve the NFC
-  release hold; reapply 061 after any later migration-059 deployment.
-
-- Bump the Android Gradle wrapper to 9.6.0 so AGP 9.4.1 from the
-  android-deps Dependabot group can run. AGP 9.4 requires Gradle 9.6.0;
-  the wrapper was still on 9.5.1. Also takes Kotlin 2.4.20, core-ktx
-  1.19.1, Navigation Compose 2.10.2, Ktor 3.6.0, and Firebase BOM 34.19.0.
-
-- Take the web-production Dependabot bumps (`next` 16.3.6, React 19.3.0,
-  `@supabase/ssr` 0.12.7, `@supabase/supabase-js` 2.117.2, and the other
-  grouped production patches) and pin `brace-expansion` to `5.0.12` so
-  `bun audit --audit-level=high` stays green after GHSA-qhr7-859c-m2p7 /
-  GHSA-6j4f-fj2g-mc7p (the previous 5.0.9 override was still vulnerable).
-
-- Pin web `js-yaml` to `4.3.2` and `sharp` to `^0.35.4` so
-  `bun audit --audit-level=high` stays green after GHSA-2883-xcg3-v3hh
-  (eslint → js-yaml 4.3.1) and GHSA-rgj7-g3m4-5g8c (next → sharp 0.35.3).
-
-- iOS login and kiosk PIN controls now scroll in short layouts and adapt to
-  narrow widths. Login supports keyboard Next/Done navigation. Added a Duo
-  screen-state matrix, signed-out login UI checks, and a separate synthetic
-  layout-test application for PIN and attendance-card checks.
-
-- Offline attendance now compares observations atomically in migration 060,
-  preventing concurrent online corrections from being overwritten or recreated.
-  Added real concurrent-write regressions to CI. Applied migration 060 to
-  production on 2026-09-05 and verified the live security assertions. Matching
-  native builds still require installation and device QA (`HUMANS.md` §82).
-- Native rosters retain the server timestamp returned by online saves. iOS keeps
-  full timestamp precision in queued records and syncs every owned session;
-  Android reports permanent save rejections without queuing them. Saving, sync,
-  and End Class no longer overlap.
-- Web CSV import preserves multiline notes, rejects malformed input, reports
-  invalid row fields, requires explicit consent, and prevents an unchanged
-  completed import from being submitted twice.
-- Dashboard exports exclude historical Study Space records, select only named
-  columns, restrict staff profiles to staff, order pages consistently, and
-  escape formulas hidden behind control characters.
-
-- Pin web `browserslist` to `^4.28.8` so `bun audit --audit-level=high` stays
-  green after GHSA-c83g-rgw3-j3cx and GHSA-73wf-gq98-2v4g (4.28.6 arrived via
-  `eslint-config-next` / `next` → `@babel/core`). Keep the #66 web-development
-  bumps.
-- Android compiles against API 37.1 so the Dependabot android-deps bump can
-  build: `core-ktx` 1.19 and Navigation Compose 2.10 (and the Lifecycle 2.11
-  they pull) reject `compileSdk` 36. `targetSdk` stays 36. Also takes AGP
-  9.3.2, Kotlin 2.4.10, supabase-kt 3.8.0, Ktor 3.5.2,
-  kotlinx-serialization-json 1.11.0, and Firebase BOM 34.18.0.
-- Remote security checks and Advisor watch no longer wait for a human Review
-  deployments click on `main`. Prod credentials stay in the
-  `production-security` environment (not repository secrets, not pull-request
-  jobs). Clearing required reviewers on that environment is `HUMANS.md` §81;
-  this change cannot live in git. Both workflows now cancel superseded runs
-  via `concurrency`; that does not skip the reviewer click by itself, and
-  already-waiting runs still need a reject/cancel. A later drift failure
-  because held migration 059 is not in production is a separate gate
-  (`HUMANS.md` §77); migration 060 now supplies the attendance protection.
-- Dark NFC arrival station on a Pi-class Linux box (`station/`, Raspberry Pi OS
-  or Orange Pi/Armbian, USB CCID reader). Chip UID maps to a student; admin
-  pairs/reissues on the web when `nfc_sign_in` is on. The station account may
-  only call `arrival_station_tap`. Flag ships OFF; do not apply migration 059
-  to production (`HUMANS.md` §77). iPhone/iPad/Android fail closed if that
-  account signs in. The centre iPad kiosk stays tap-name; no Core NFC on
-  `com.tava.TAVAttendance`.
-- Centre kiosk is online-only: taps and overrides do not enter the pending
-  queue. Wifi drop at the desk means paper, then reconcile against the website.
-  Tutor roster can still queue; orange pending is device-local until the
-  website agrees. Do not End Class, sign out, or hop accounts with pending, and
-  do not offline-mark kids who already tapped the kiosk.
-- New clients send `observed_marked_at` on offline sync. Migration 058
-  compare-and-skips a delayed mutation when a newer server row already exists.
-  Android now keeps JSON null in the pending queue when the device observed no
-  row, matching the sync envelope. Migration 060 supersedes 058 and is live
-  in production; matching client installation remains pending (`HUMANS.md` §76).
-  Device clocks remain untrusted.
-- Empty kiosk shows “No Classes Today” only after a successful load. A failed
-  load retries instead of looking like a day off. Search is admin-only; unlock
-  is a long-press on the lock. Leave in-app Face ID off on the kiosk iPad.
-- Staff test kit: TestFlight 1.1.3 build 8 (not App Store build 3); Guided
-  Access, Singapore time, auto-lock off; don't Start Class early if On Time vs
-  Late matters; dual-enrolled kids are one card that marks every session;
-  informed vs no-notice Absent both count as Absent (parents never see the
-  flag); website Export is a superadmin full ZIP, skip unless Edmund deletes it.
-- Trimmed the agent skill library from fifteen runbooks to three (`deploy`,
-  `release`, `tava-prod-drift-campaign`). Folded the manual QA scripts into
-  `docs/KIOSK_ATTENDANCE.md`, setup traps into `CONTRIBUTING.md`, and a settled
-  decisions list into `AGENTS.md`; deleted the rest and updated every
-  cross-reference.
-- Applied migration 057 to production on 2026-08-17, closing the database-level
-  message NRIC/FIN guard after a clean local replay and full SQL regression run;
-  verified the trigger, guarded parent-message RPC, web schema, and production
-  security assertions directly against the live project.
-- Restored the production dashboard by deploying current `main`; the previous
-  14-day-old bundle still requested the retired `attendance_summary.excused_count`
-  column. Post-deploy route, security-header, API-contract, and error-log checks
-  passed.
-- Traced the iOS kiosk failure to App Store build 3 using the retired direct
-  `sessions` insert, which the hardened production policy correctly rejects.
-  TestFlight 1.1.3 build 8 uses the guarded session RPC, and its 54 iOS tests
-  pass.
+- Redesigned the web app for staff and families. The sign-in page opens a
+  private demo. The dashboard, class lists, student records, reports, parent
+  messages, result slips and mobile layouts share clearer navigation, loading
+  states, error recovery and keyboard controls.
+- Web pages verify the user and load account details in parallel. Analytics,
+  exports and school reports handle capped database responses. Exports escape
+  spreadsheet formulas. History keeps archived tuition attendance.
+  App health loads daily totals without downloading individual sync events.
+  Weekly trends and monthly comparisons now share one database query.
+- The database checks the account role once per query on busy lists and
+  reports. Access to each class, student and subject is still checked.
+- Web registers and the sign-in board detect competing edits. On all three
+  apps, kiosk changes save every class together. Staff must undo a dismissal
+  before clearing attendance or marking the child absent. Closed classes
+  stay visible on the kiosk with sign-in disabled.
+  Dismissal notices, acknowledgements and family disclosures omit Study Space.
+- iOS and Android load eligible kiosk classes and rosters together. The kiosk
+  stays online-only. Android now confirms corrections to On Time. Native
+  refreshes preserve saves in progress. Android checks kiosk PINs off the
+  main thread. The iOS enrolment lists and CSV export do less repeated work.
+- iOS uses native sign-in and late-reason forms, kiosk search and a selection
+  bar above the keyboard. Long names have room above the attendance buttons.
+  The dismissal prompt counts only eligible students.
+  Students whose attendance or dismissal failed to save stay selected for review.
+- Android keeps unsent messages and result drafts on screen when a save
+  cannot be confirmed. Refresh before retrying to avoid duplicates.
+  Sign-in blocks duplicate submissions and saves credentials off the UI
+  thread. Reopening an unchanged offline queue skips the extra write.
+- Offline tutor sync checks the original account and observed server time,
+  sends up to 500 edits per batch and preserves unacknowledged work. Permanent
+  rejections stay visible even after an interrupted correction or clear.
+  Both mobile apps keep a class open while this device has pending marks.
+  iOS can retry a failed account check without losing offline attendance.
+- The Linux station verifies its account, renews expired sessions and streams
+  tap results to the display. NFC remains on hold.
+- The staff guide and pilot checklist use invented demo data. The web and iOS
+  demos reset separately. CSV import verifies consent and saves up to 100
+  records per request. Each invalid row gets its own explanation. Result
+  uploads can recover after an interrupted save.
+- Updated web dependencies, Android build tools and iPad build checks.
+  CI now checks access rules, migrations, client boundaries, release inputs,
+  browser behavior, and races between attendance updates and class closure.
+  The rollout of 062–071 and device checks are tracked in [HUMANS.md](HUMANS.md).
 
 ## 1.1.3 — 2026-08-17
 
