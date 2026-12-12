@@ -24,6 +24,7 @@ import kotlinx.coroutines.launch
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 internal fun KioskSettingsSheet(vm: GlobalKioskViewModel, onDismiss: () -> Unit) {
+    val pinConfigured by vm.pinConfigured.collectAsState()
     var showPinSetup by remember { mutableStateOf(false) }
     var removing by remember { mutableStateOf(false) }
     var removeFailed by remember { mutableStateOf(false) }
@@ -34,7 +35,7 @@ internal fun KioskSettingsSheet(vm: GlobalKioskViewModel, onDismiss: () -> Unit)
             Text("Kiosk Settings", style = MaterialTheme.typography.titleLarge)
             Spacer(Modifier.height(16.dp))
 
-            if (vm.storedPin.isEmpty()) {
+            if (!pinConfigured) {
                 Text("No PIN set — kiosk is always in admin mode", color = MaterialTheme.colorScheme.onSurfaceVariant)
                 Spacer(Modifier.height(8.dp))
                 OutlinedButton(onClick = { showPinSetup = true }, modifier = Modifier.fillMaxWidth()) {

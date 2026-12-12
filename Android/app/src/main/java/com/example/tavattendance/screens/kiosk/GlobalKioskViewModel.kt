@@ -1,13 +1,11 @@
 package com.example.tavattendance.screens.kiosk
 
 import android.app.Application
-import android.content.Context
 import android.net.ConnectivityManager
 import android.net.Network
 import android.net.NetworkCapabilities
 import android.net.NetworkRequest
 import android.provider.Settings.Secure
-import androidx.core.content.edit
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.tavattendance.core.Analytics
@@ -29,12 +27,11 @@ import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.callbackFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 
 class GlobalKioskViewModel(app: Application) : AndroidViewModel(app) {
-    private val prefs = app.getSharedPreferences("kiosk_settings", Context.MODE_PRIVATE)
-
     private val _entries = MutableStateFlow<List<KioskEntry>>(emptyList())
     val entries = _entries.asStateFlow()
 
@@ -47,21 +44,18 @@ class GlobalKioskViewModel(app: Application) : AndroidViewModel(app) {
     private val cardActions = KioskCardActions(::submitAction)
     internal val pendingChange = cardActions.pendingChange
 
-    // Recreating the activity must leave the lockout in force.
-    private val _lockedUntil = MutableStateFlow(prefs.getLong("locked_until", 0L))
-    val lockedUntil = _lockedUntil.asStateFlow()
-
-    // Persisted kiosk settings
-    val storedPin: String get() = prefs.getString("pin", "") ?: ""
-
-    // A configured PIN always starts locked. The persisted `locked=false` value only means an
-    // admin unlocked the previous process; carrying that authorization across a cold start
-    // would expose settings without a fresh PIN challenge.
-    private val _isLocked = MutableStateFlow(shouldLockKioskOnStart(storedPin))
-    val isLocked = _isLocked.asStateFlow()
-
-    private val _isAdminUnlocked = MutableStateFlow(!_isLocked.value && storedPin.isEmpty())
-    val isAdminUnlocked = _isAdminUnlocked.asStateFlow()
+    // Never persist authorization. Only a confirmed absence of a PIN can start
+    // in admin mode, and a change on another kiosk screen revokes our grant.
+    private val pinStore = KioskPinStore.shared(app)
+    val lockedUntil = pinStore.lockedUntil.asStateFlow()
+    private val pinLoaded = MutableStateFlow(false)
+    private var checkingProtection = false
+    private val unlockedFor = MutableStateFlow<KioskPinRecord?>(null)
+    internal val pinConfigured = pinStore.current.map { it?.configured != false }
+        .stateIn(viewModelScope, SharingStarted.Eagerly, true)
+    val isAdminMode = combine(pinLoaded, pinStore.current, unlockedFor) { loaded, stored, unlocked ->
+        loaded && hasKioskAdminAccess(stored, unlocked)
+    }.stateIn(viewModelScope, SharingStarted.Eagerly, false)
 
     private val _showPinUnlock = MutableStateFlow(false)
     val showPinUnlock = _showPinUnlock.asStateFlow()
@@ -69,7 +63,6 @@ class GlobalKioskViewModel(app: Application) : AndroidViewModel(app) {
     private val _showSettings = MutableStateFlow(false)
     val showSettings = _showSettings.asStateFlow()
 
-    // SP-06: expose errors via StateFlow so the UI can display a Snackbar.
     private val _snackbarMessage = MutableStateFlow<String?>(null)
     val snackbarMessage = _snackbarMessage.asStateFlow()
 
@@ -80,12 +73,6 @@ class GlobalKioskViewModel(app: Application) : AndroidViewModel(app) {
 
     private val _hasLoadedSuccessfully = MutableStateFlow(false)
     val hasLoadedSuccessfully = _hasLoadedSuccessfully.asStateFlow()
-
-    // MAINT-10: derived StateFlow for isAdminMode — Compose will recompose
-    // whenever isLocked or isAdminUnlocked changes.
-    val isAdminMode = combine(_isAdminUnlocked, _isLocked) { adminUnlocked, locked ->
-        !locked && (storedPin.isEmpty() || adminUnlocked)
-    }.stateIn(viewModelScope, SharingStarted.Eagerly, !_isLocked.value && (storedPin.isEmpty() || _isAdminUnlocked.value))
 
     val isOnline = callbackFlow {
         val cm = app.getSystemService(ConnectivityManager::class.java)
@@ -123,24 +110,42 @@ class GlobalKioskViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     private val pinOperations = KioskPinOperations(
-        storedPin = { storedPin },
+        store = pinStore,
         deviceSalt = {
             Secure.getString(getApplication<Application>().contentResolver, Secure.ANDROID_ID)
                 ?: "tava-kiosk-fallback"
         },
-        readLockout = {
-            KioskLockoutState(
-                failedAttempts = prefs.getInt("failed_attempts", 0),
-                lockoutStage = prefs.getInt("lockout_stage", 0),
-                lockedUntilMillis = prefs.getLong("locked_until", 0L),
-            ).also { _lockedUntil.value = it.lockedUntilMillis }
-        },
-        persistLockout = ::persistLockoutState,
     )
 
     init {
-        prefs.edit { putBoolean("locked", _isLocked.value) }
+        loadProtection()
         loadEntries()
+    }
+
+    private fun loadProtection(retry: Boolean = false) {
+        if (checkingProtection) return
+        checkingProtection = true
+        viewModelScope.launch {
+            try {
+                pinOperations.initialize()
+                pinLoaded.value = true
+                if (retry && pinStore.current.value?.configured == true) {
+                    _snackbarMessage.value = "PIN available. Hold the lock to unlock."
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                pinUnavailable()
+            } finally {
+                checkingProtection = false
+            }
+        }
+    }
+
+    private fun pinUnavailable() {
+        pinLoaded.value = false
+        relockConfiguredKiosk()
+        _snackbarMessage.value = "Could not read the kiosk PIN. Hold the lock to try again."
     }
 
     fun loadEntries() {
@@ -317,24 +322,18 @@ class GlobalKioskViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     internal suspend fun changePin(pin: String?): Boolean = try {
-        pinOperations.changePin(pin, canChange = { _showSettings.value && hasAdminAuthorization() }) { hash ->
-            prefs.edit {
-                if (hash == null) {
-                    remove("pin")
-                    putBoolean("locked", false)
-                } else {
-                    putString("pin", hash)
-                }
-            }
+        pinOperations.changePin(pin, canChange = { _showSettings.value && hasAdminAuthorization() }) {
+            unlockedFor.value = it.takeIf { record -> record.configured }
         }
     } catch (e: CancellationException) {
         throw e
     } catch (_: Exception) {
+        if (pinStore.current.value == null) pinUnavailable()
         false
     }
 
     fun lockKiosk() {
-        if (storedPin.isEmpty()) return
+        if (pinStore.current.value?.configured != true) return
         relockConfiguredKiosk()
         Analytics.track(AnalyticsEventType.OPS, "admin_lock")
     }
@@ -345,51 +344,39 @@ class GlobalKioskViewModel(app: Application) : AndroidViewModel(app) {
         pinOperations.invalidate()
         _showSettings.value = false
         _showPinUnlock.value = false
-        if (storedPin.isEmpty()) return
-        _isAdminUnlocked.value = false
-        _isLocked.value = true
-        prefs.edit { putBoolean("locked", true) }
+        unlockedFor.value = null
     }
 
     internal suspend fun tryUnlock(pin: String): KioskUnlockResult = try {
-        pinOperations.tryUnlock(pin, canUnlock = { _showPinUnlock.value && hasCurrentOwner() }) { upgrade ->
-            prefs.edit {
-                putBoolean("locked", false)
-                if (upgrade != null) putString("pin", upgrade)
-            }
-            _isLocked.value = false
-            _isAdminUnlocked.value = true
+        pinOperations.tryUnlock(pin, canUnlock = { _showPinUnlock.value && hasCurrentOwner() }) {
+            unlockedFor.value = it
             Analytics.track(AnalyticsEventType.OPS, "admin_unlock")
         }
     } catch (e: CancellationException) {
         throw e
     } catch (_: Exception) {
+        if (pinStore.current.value == null) pinUnavailable()
         KioskUnlockResult.Unavailable
-    }
-
-    private fun persistLockoutState(state: KioskLockoutState) {
-        check(
-            prefs.edit()
-                .putInt("failed_attempts", state.failedAttempts)
-                .putInt("lockout_stage", state.lockoutStage)
-                .putLong("locked_until", state.lockedUntilMillis)
-                .commit()
-        ) { "Could not persist kiosk PIN lockout state" }
-        _lockedUntil.value = state.lockedUntilMillis
     }
 
     private fun hasCurrentOwner() = rosterScope.ownerId != null &&
         rosterScope.ownerId == SupabaseClient.client.auth.currentUserOrNull()?.id
 
     private fun hasAdminAuthorization(): Boolean =
-        hasCurrentOwner() && !_isLocked.value && (storedPin.isEmpty() || _isAdminUnlocked.value)
+        pinLoaded.value && hasCurrentOwner() && hasKioskAdminAccess(pinStore.current.value, unlockedFor.value)
 
     fun performAdminAction(action: () -> Unit) {
         if (hasAdminAuthorization()) action()
     }
 
     fun showPinUnlockDialog() {
-        if (hasCurrentOwner() && storedPin.isNotEmpty() && !hasAdminAuthorization()) _showPinUnlock.value = true
+        if (!hasCurrentOwner() || hasAdminAuthorization()) return
+        if (!pinLoaded.value || pinStore.current.value == null) {
+            loadProtection(retry = true)
+            return
+        }
+        unlockedFor.value = null
+        _showPinUnlock.value = true
     }
     fun hidePinUnlockDialog() {
         pinOperations.invalidate()

@@ -130,6 +130,11 @@ class AuthViewModel(application: Application) : AndroidViewModel(application) {
                     revoke = { supabase.auth.signOut() },
                     clearLocal = { supabase.auth.clearSession() }
                 )
+                BiometricPrefs.afterSignOut(
+                    getApplication(),
+                    sessionCleared = supabase.auth.sessionStatus.value is SessionStatus.NotAuthenticated &&
+                        supabase.auth.currentUserOrNull() == null,
+                )
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {

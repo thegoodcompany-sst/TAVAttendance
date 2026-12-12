@@ -244,6 +244,9 @@ class PendingAttendanceStore(context: Context) {
 
     internal fun ownerToken(ownerUserId: String) = ownership.tokenFor(ownerUserId)
 
+    // Presence is enough to warn on sign-out, even when the key is unavailable.
+    internal fun mayHaveUnsyncedMarks() = prefs.contains(key)
+
     /** Migrates owned queues and purges unowned or foreign queues. */
     fun activateOwner(ownerUserId: String): Boolean {
         val canonicalOwner = canonicalOwnerUserId(ownerUserId) ?: run {
@@ -288,6 +291,7 @@ class PendingAttendanceStore(context: Context) {
     private fun saveLocked(ownerUserId: String, records: List<PendingAttendanceRecord>): Boolean {
         val canonicalOwner = canonicalOwnerUserId(ownerUserId) ?: return false
         if (ownership.userId != canonicalOwner) return false
+        if (records.isEmpty()) return removeLocked()
         val encoded = encodePendingQueue(canonicalOwner, records) ?: return false
         val encrypted = runCatching {
             PendingQueueCipher.seal(encoded, getOrCreateKey())

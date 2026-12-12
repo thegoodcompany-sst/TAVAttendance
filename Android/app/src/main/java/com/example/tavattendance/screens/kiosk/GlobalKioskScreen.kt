@@ -17,6 +17,10 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.onLongClick
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
@@ -91,7 +95,6 @@ fun GlobalKioskScreen(
     val date = LocalDate.now()
     val today = remember(date) { date.format(DateTimeFormatter.ofPattern("EEEE, MMMM d, yyyy", Locale.US)) }
 
-    // SP-06: Snackbar host for surfacing errors.
     val snackbarHostState = remember { SnackbarHostState() }
     LaunchedEffect(snackbarMessage) {
         snackbarMessage?.let { msg ->
@@ -177,11 +180,19 @@ fun GlobalKioskScreen(
                             Box(
                                 modifier = Modifier
                                     .size(48.dp)
-                                    .pointerInput(Unit) {
+                                    .semantics(mergeDescendants = true) {
+                                        role = Role.Button
+                                        onLongClick(label = "Enter kiosk PIN") {
+                                            vm.showPinUnlockDialog()
+                                            true
+                                        }
+                                    }
+                                    .pointerInput(vm) {
                                         awaitEachGesture {
                                             awaitFirstDown()
                                             val releasedEarly = withTimeoutOrNull(KIOSK_UNLOCK_LONG_PRESS_MS) {
                                                 waitForUpOrCancellation()
+                                                true
                                             }
                                             if (releasedEarly == null) {
                                                 vm.showPinUnlockDialog()
@@ -280,7 +291,7 @@ fun GlobalKioskScreen(
                 )
             }
 
-            if (showSettings) {
+            if (isAdminMode && showSettings) {
                 KioskSettingsSheet(vm = vm, onDismiss = { vm.hideSettingsDialog() })
             }
 

@@ -2,14 +2,15 @@ package com.example.tavattendance
 
 import com.example.tavattendance.data.models.KioskAction
 import com.example.tavattendance.screens.kiosk.KioskLockoutState
+import com.example.tavattendance.screens.kiosk.KioskPinRecord
 import com.example.tavattendance.screens.kiosk.KioskUnlockResult
 import com.example.tavattendance.screens.kiosk.StoredKioskPinDisposition
+import com.example.tavattendance.screens.kiosk.hasKioskAdminAccess
 import com.example.tavattendance.screens.kiosk.hashPinLegacy
 import com.example.tavattendance.screens.kiosk.hashPinPbkdf2
 import com.example.tavattendance.screens.kiosk.isKioskActionAuthorized
 import com.example.tavattendance.screens.kiosk.isKioskUnlockBlocked
 import com.example.tavattendance.screens.kiosk.secureEquals
-import com.example.tavattendance.screens.kiosk.shouldLockKioskOnStart
 import com.example.tavattendance.screens.kiosk.storedKioskPinDisposition
 import com.example.tavattendance.screens.kiosk.transitionKioskUnlockState
 import org.junit.Assert.assertEquals
@@ -20,9 +21,15 @@ import org.junit.Test
 class KioskSecurityTest {
     @Test
     fun configuredPinAlwaysStartsLocked() {
-        assertTrue(shouldLockKioskOnStart("v2:hash"))
-        assertTrue(shouldLockKioskOnStart("legacy-pin"))
-        assertFalse(shouldLockKioskOnStart(""))
+        val configured = KioskPinRecord(encrypted = "gcm1:record")
+        assertFalse(hasKioskAdminAccess(null, null))
+        assertFalse(hasKioskAdminAccess(KioskPinRecord(legacy = "1234"), null))
+        assertFalse(hasKioskAdminAccess(KioskPinRecord(legacy = "v2:hash"), null))
+        assertFalse(hasKioskAdminAccess(KioskPinRecord(encrypted = ""), null))
+        assertFalse(hasKioskAdminAccess(configured, null))
+        assertFalse(hasKioskAdminAccess(configured, KioskPinRecord(encrypted = "gcm1:previous")))
+        assertTrue(hasKioskAdminAccess(configured, configured))
+        assertTrue(hasKioskAdminAccess(KioskPinRecord(), null))
     }
 
     @Test
@@ -136,10 +143,9 @@ class KioskSecurityTest {
             StoredKioskPinDisposition.LegacyHash,
             storedKioskPinDisposition("v1:" + "b".repeat(64)),
         )
-        assertEquals(
-            StoredKioskPinDisposition.Malformed,
-            storedKioskPinDisposition("v2:not-a-hash"),
-        )
+        for (invalid in listOf("v2:not-a-hash", "v1:" + "g".repeat(64), "v3:future", "12345", "abcd", "１２３４")) {
+            assertEquals(StoredKioskPinDisposition.Malformed, storedKioskPinDisposition(invalid))
+        }
     }
 
     @Test

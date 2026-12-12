@@ -5,49 +5,31 @@ import java.security.MessageDigest
 import javax.crypto.SecretKeyFactory
 import javax.crypto.spec.PBEKeySpec
 
-// ---------------------------------------------------------------------------
-// PIN hashing helpers
-// ---------------------------------------------------------------------------
-
-/**
- * Hash a PIN using PBKDF2-SHA256 with 10,000 iterations and the device salt.
- * Output format: "v2:<64 hex chars>" (32-byte / 256-bit derived key).
- *
- * Matches iOS: CCKeyDerivationPBKDF / kCCPBKDF2 / kCCPRFHmacAlgSHA256 /
- *   10_000 iterations / 32-byte output / "v1:" prefix (iOS calls it v1 for
- *   its PBKDF2; Android uses "v2:" to distinguish from the old SHA-256 "v1:").
- *
- * NOTE: iOS writes "v1:" for PBKDF2 hashes. Android previously wrote "v1:" for
- * plain-SHA-256 hashes. To avoid a collision the Android PBKDF2 format uses
- * "v2:" so migration code can tell them apart.
- */
+// Android v1 was plain SHA-256. iOS used that same prefix for PBKDF2.
 internal fun hashPinPbkdf2(pin: String, salt: String): String {
     val saltBytes = salt.toByteArray(Charsets.UTF_8)
     val spec = PBEKeySpec(pin.toCharArray(), saltBytes, 10_000, 256)
     val factory = SecretKeyFactory.getInstance("PBKDF2WithHmacSHA256")
-    val derived = factory.generateSecret(spec).encoded
-    spec.clearPassword()
+    val derived = try {
+        factory.generateSecret(spec).encoded
+    } finally {
+        spec.clearPassword()
+    }
     return "v2:" + derived.joinToString("") { "%02x".format(it) }
 }
 
-/**
- * Legacy hash: single-round SHA-256 over "$pin:$salt" (the original Android
- * implementation). Stored with prefix "v1:".
- */
 internal fun hashPinLegacy(pin: String, salt: String): String {
     val md = MessageDigest.getInstance("SHA-256")
     val digest = md.digest("$pin:$salt".toByteArray(Charsets.UTF_8))
     return "v1:" + digest.joinToString("") { "%02x".format(it) }
 }
 
-/**
- * Constant-time comparison for hash strings.
- */
 internal fun secureEquals(a: String, b: String): Boolean =
     MessageDigest.isEqual(a.toByteArray(Charsets.UTF_8), b.toByteArray(Charsets.UTF_8))
 
-/** Pure policy helpers kept separate from Compose so the security boundary is unit-testable. */
-internal fun shouldLockKioskOnStart(storedPin: String): Boolean = storedPin.isNotEmpty()
+// A read failure revokes the grant even if a later load finds identical ciphertext.
+internal fun hasKioskAdminAccess(stored: KioskPinRecord?, unlocked: KioskPinRecord?): Boolean =
+    stored != null && (!stored.configured || stored === unlocked)
 
 internal fun isKioskActionAuthorized(action: KioskAction, isAdminMode: Boolean): Boolean =
     action == KioskAction.SignIn || isAdminMode
@@ -117,9 +99,10 @@ internal fun transitionKioskUnlockState(
     return nextState to KioskUnlockResult.LockedOut(lockedUntilMillis)
 }
 
-/** Classify stored PIN representation for migration / fail-closed recovery. */
 internal enum class StoredKioskPinDisposition {
-    None, CurrentHash, LegacyHash, LegacyPlaintext, Malformed
+    None, CurrentHash, LegacyHash, LegacyPlaintext, Malformed;
+
+    val isVerifier get() = this == CurrentHash || this == LegacyHash
 }
 
 internal fun storedKioskPinDisposition(storedPin: String): StoredKioskPinDisposition {
@@ -134,13 +117,8 @@ internal fun storedKioskPinDisposition(storedPin: String): StoredKioskPinDisposi
     ) {
         return StoredKioskPinDisposition.LegacyHash
     }
-    if (storedPin.length == 4 && storedPin.all { it.isDigit() }) {
-        return StoredKioskPinDisposition.LegacyPlaintext
-    }
-    // Unrecognised prefixes still go through tryUnlock's prefix branches when length
-    // looks hash-like; bare non-digit strings are treated as legacy plaintext compare.
-    if (!storedPin.startsWith("v1:") && !storedPin.startsWith("v2:")) {
-        return StoredKioskPinDisposition.LegacyPlaintext
-    }
+    if (isKioskPin(storedPin)) return StoredKioskPinDisposition.LegacyPlaintext
     return StoredKioskPinDisposition.Malformed
 }
+
+internal fun isKioskPin(pin: String): Boolean = pin.length == 4 && pin.all { it in '0'..'9' }
