@@ -65,6 +65,9 @@ object AttendanceService {
     suspend fun fetchTutors(): List<Profile> =
         ClassStudentDataSource.fetchTutors()
 
+    suspend fun fetchTutorDirectory(): List<TutorDirectoryEntry> =
+        ClassStudentDataSource.fetchTutorDirectory()
+
     suspend fun fetchTutorAssignments(classId: String): List<TutorAssignment> =
         ClassStudentDataSource.fetchTutorAssignments(classId)
 

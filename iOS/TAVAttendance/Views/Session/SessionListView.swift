@@ -40,7 +40,7 @@ struct SessionListView: View {
     @State private var punctuality: PunctualitySummary? = nil
 
     // Substitution
-    @State private var tutors: [Profile]?
+    @State private var tutors: [TutorDirectoryEntry]?
     @State private var tutorLoadFailed = false
     @State private var tutorRetry = 0
     @State private var sessionForSubstitute: Session? = nil
@@ -528,7 +528,7 @@ struct SessionListView: View {
         }
         let accessID = authManager.deviceAccess.sessionID
         tutorLoadFailed = false
-        let loaded = try? await AttendanceService.shared.fetchTutors()
+        let loaded = try? await AttendanceService.shared.fetchTutorDirectory()
         guard isCurrent(owner, accessID), needsTutors else { return }
         tutors = loaded
         tutorLoadFailed = loaded == nil
@@ -548,7 +548,7 @@ struct SessionListView: View {
 
 private struct SubstituteTutorSheet: View {
     let session: Session
-    let tutors: [Profile]
+    let tutors: [TutorDirectoryEntry]
     let onSave: () -> Void
 
     @Environment(\.dismiss) private var dismiss
