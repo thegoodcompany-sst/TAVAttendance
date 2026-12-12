@@ -73,6 +73,10 @@
 - Storage cleanup verifies that abandoned uploads are gone before removing
   their tracking records. Stalled folders leave the job available for retry.
   Empty folders need fewer requests.
+- Re-enrolling a student starts a new enrollment window. Web, iOS, and Android
+  send `enrolled_at` on re-enrol, and migration 076 stamps it on the
+  inactive→active flip, so a returning student is no longer backdated through
+  the attendance gap.
 
 The rollout of 062–075 and device checks are tracked in [HUMANS.md](HUMANS.md).
 
