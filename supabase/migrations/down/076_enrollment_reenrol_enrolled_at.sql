@@ -7,4 +7,6 @@ BEGIN;
 DROP TRIGGER IF EXISTS trg_stamp_enrollment_reenrolled ON public.enrollments;
 DROP FUNCTION IF EXISTS public.stamp_enrollment_reenrolled();
 
+NOTIFY pgrst, 'reload schema';
+
 COMMIT;
