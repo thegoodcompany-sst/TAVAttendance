@@ -51,6 +51,10 @@
   CI now checks access rules, migrations, client boundaries, release inputs,
   browser behavior, and races between attendance updates and class closure.
   The rollout of 062–072 and device checks are tracked in [HUMANS.md](HUMANS.md).
+- Re-enrolling a student starts a new enrollment window. Web, iOS, and Android
+  send `enrolled_at` on re-enrol, and migration 073 stamps it on the
+  inactive→active flip, so a returning student is no longer backdated through
+  the attendance gap.
 
 ## 1.1.3 — 2026-08-17
 

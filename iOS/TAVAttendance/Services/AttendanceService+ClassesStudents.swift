@@ -125,14 +125,18 @@ extension AttendanceService {
 
     func enrollStudent(studentId: UUID, classId: UUID) async throws {
         if DemoMode.isActive { return DemoStore.shared.enrollStudent(studentId: studentId, classId: classId) }
+        // REL-1: a re-enrolment starts a new enrollment window; leaving the old
+        // enrolled_at would backdate the student through the attendance gap.
         struct EnrollInsert: Encodable {
-            let studentId: UUID; let classId: UUID; let isActive: Bool
+            let studentId: UUID; let classId: UUID; let isActive: Bool; let enrolledAt: String
             enum CodingKeys: String, CodingKey {
                 case studentId = "student_id"; case classId = "class_id"; case isActive = "is_active"
+                case enrolledAt = "enrolled_at"
             }
         }
+        let now = ISO8601DateFormatter().string(from: Date())
         try await db.from("enrollments")
-            .upsert(EnrollInsert(studentId: studentId, classId: classId, isActive: true),
+            .upsert(EnrollInsert(studentId: studentId, classId: classId, isActive: true, enrolledAt: now),
                     onConflict: "student_id,class_id")
             .execute()
     }
