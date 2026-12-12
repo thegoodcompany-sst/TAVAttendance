@@ -1,223 +1,138 @@
 'use client'
 
 import { useState } from 'react'
-import { CartesianGrid, Line, LineChart, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts'
-import { ArrowDown, ArrowUp } from 'lucide-react'
+import { ArrowDown, ArrowUp, ArrowUpDown } from 'lucide-react'
 import { cn } from '@/lib/utils'
-
-export type ClassStat = {
-  classId: string
-  className: string
-  attendancePct: number
-  totalSessions: number
-  students: number
-}
-
-export type StudentStat = {
-  studentId: string
-  studentName: string
-  classCount: number
-  totalSessions: number
-  attendancePct: number
-}
-
-function riskBand(pct: number): { label: string; className: string } {
-  if (pct >= 95) {
-    return {
-      label: 'Excellent',
-      className: 'bg-emerald-50 text-emerald-700 border-emerald-200',
-    }
-  }
-  if (pct >= 85) {
-    return {
-      label: 'Good',
-      className: 'bg-emerald-50 text-emerald-700 border-emerald-200',
-    }
-  }
-  if (pct >= 75) {
-    return {
-      label: 'Watch',
-      className: 'bg-amber-50 text-amber-700 border-amber-200',
-    }
-  }
-  return {
-    label: 'At risk',
-    className: 'bg-rose-50 text-rose-700 border-rose-200',
-  }
-}
-
-/** Draft-style progress rows (replaces vertical recharts bar for visual parity). */
-export function ClassAttendanceChart({ classes }: { classes: ClassStat[] }) {
-  return (
-    <div className="space-y-4">
-      {classes.map(c => (
-        <div key={c.classId}>
-          <div className="mb-1.5 flex items-center justify-between text-sm">
-            <span className="font-bold text-foreground">{c.className}</span>
-            <span className="font-mono text-sm font-bold tabular-nums text-brand-ink">
-              {c.attendancePct}%
-            </span>
-          </div>
-          <div className="h-2 overflow-hidden rounded-full bg-brand/10">
-            <div
-              className="h-full rounded-full bg-brand transition-[width]"
-              style={{ width: `${Math.min(100, c.attendancePct)}%` }}
-            />
-          </div>
-        </div>
-      ))}
-    </div>
-  )
-}
-
-export type WeeklyTrendPoint = {
-  weekStart: string
-  attendancePct: number
-  totalRecords: number
-}
-
-function weekLabel(weekStart: string): string {
-  return new Date(`${weekStart}T00:00:00Z`).toLocaleDateString('en-SG', {
-    day: 'numeric',
-    month: 'short',
-    timeZone: 'UTC',
-  })
-}
-
-export function WeeklyTrendChart({ points }: { points: WeeklyTrendPoint[] }) {
-  const data = points.map(p => ({ ...p, week: weekLabel(p.weekStart) }))
-  return (
-    <div className="h-[220px] w-full text-xs" role="img" aria-label="Weekly attendance percentage">
-      <ResponsiveContainer initialDimension={{ width: 320, height: 200 }}>
-        <LineChart data={data} margin={{ top: 8, right: 12, left: 0, bottom: 0 }}>
-          <CartesianGrid vertical={false} stroke="var(--color-border)" strokeDasharray="3 3" />
-          <XAxis
-            dataKey="week"
-            tickLine={false}
-            axisLine={false}
-            tick={{ fontSize: 11, fill: 'var(--color-muted-foreground)' }}
-          />
-          <YAxis
-            domain={[0, 100]}
-            tickLine={false}
-            axisLine={false}
-            width={36}
-            tick={{ fontSize: 11, fill: 'var(--color-muted-foreground)' }}
-            unit="%"
-          />
-          <Tooltip contentStyle={{ borderRadius: 8, fontSize: 12 }} />
-          <Line
-            type="monotone"
-            dataKey="attendancePct"
-            name="Attendance %"
-            stroke="var(--color-chart-1)"
-            strokeWidth={2.5}
-            dot={{ r: 3, fill: 'var(--color-chart-1)' }}
-            activeDot={{ r: 5, stroke: 'var(--color-accent-marigold)', strokeWidth: 2 }}
-          />
-        </LineChart>
-      </ResponsiveContainer>
-    </div>
-  )
-}
+import type { StudentStat } from './summary'
 
 type SortKey = 'studentName' | 'attendancePct' | 'totalSessions' | 'classCount'
+
+const labels = {
+  studentName: 'Student',
+  classCount: 'Classes',
+  totalSessions: 'Sessions',
+  attendancePct: 'Attendance',
+} satisfies Record<SortKey, string>
+
+function riskBand(pct: number) {
+  if (pct >= 95) return { label: 'Excellent', style: 'bg-emerald-50 text-emerald-800' }
+  if (pct >= 85) return { label: 'Good', style: 'bg-brand-soft text-brand' }
+  if (pct >= 75) return { label: 'Watch', style: 'bg-amber-50 text-amber-900' }
+  return { label: 'At risk', style: 'bg-rose-50 text-destructive' }
+}
 
 export function StudentAttendanceTable({ students }: { students: StudentStat[] }) {
   const [sortKey, setSortKey] = useState<SortKey>('attendancePct')
   const [asc, setAsc] = useState(false)
+  const [showAll, setShowAll] = useState(false)
 
   const sorted = [...students].sort((a, b) => {
-    let d: number
-    if (sortKey === 'studentName') d = a.studentName.localeCompare(b.studentName)
-    else d = (a[sortKey] as number) - (b[sortKey] as number)
-    return asc ? d : -d
+    const order = sortKey === 'studentName'
+      ? a.studentName.localeCompare(b.studentName, 'en-SG')
+      : a[sortKey] - b[sortKey]
+    return asc ? order : -order
   })
+  const visible = showAll ? sorted : sorted.slice(0, 25)
 
   function toggle(key: SortKey) {
-    if (key === sortKey) setAsc(v => !v)
-    else {
-      setSortKey(key)
-      setAsc(key === 'studentName')
-    }
+    setAsc(key === sortKey ? !asc : key === 'studentName')
+    setSortKey(key)
   }
 
-  const header = (label: string, k: SortKey, align?: 'right') => (
-    <th
-      className={cn(
-        'bg-muted/70 px-5 py-3 text-[0.7rem] font-bold uppercase tracking-wide text-muted-foreground',
-        align === 'right' ? 'text-right' : 'text-left',
-      )}
-    >
-      <button
-        onClick={() => toggle(k)}
-        className={cn(
-          'inline-flex items-center gap-1 hover:text-foreground transition-colors',
-          align === 'right' && 'flex-row-reverse',
-        )}
+  const Direction = asc ? ArrowUp : ArrowDown
+
+  function header(key: SortKey) {
+    const active = sortKey === key
+    const Icon = active ? Direction : ArrowUpDown
+    return (
+      <th
+        scope="col"
+        className={cn('py-0', key !== 'studentName' && 'text-right')}
+        aria-sort={active ? (asc ? 'ascending' : 'descending') : undefined}
       >
-        {label}
-        {sortKey === k && (asc
-          ? <ArrowUp size={13} className="text-brand-ink" />
-          : <ArrowDown size={13} className="text-brand-ink" />)}
-      </button>
-    </th>
-  )
+        <button
+          type="button"
+          onClick={() => toggle(key)}
+          className={cn('inline-flex min-h-11 items-center gap-1.5 hover:text-brand', active && 'text-brand')}
+        >
+          {labels[key]} <Icon aria-hidden size={16} />
+        </button>
+      </th>
+    )
+  }
 
   return (
-    <div className="overflow-x-auto">
-      <table className="w-full text-sm">
-        <thead>
-          <tr>
-            {header('Student', 'studentName')}
-            {header('Classes', 'classCount')}
-            {header('Sessions', 'totalSessions', 'right')}
-            {header('Rate', 'attendancePct', 'right')}
-            <th className="bg-muted/70 px-5 py-3 text-left text-[0.7rem] font-bold uppercase tracking-wide text-muted-foreground">
-              Status
-            </th>
-          </tr>
-        </thead>
-        <tbody>
-          {sorted.map(s => {
-            const band = riskBand(s.attendancePct)
-            const atRisk = s.attendancePct < 75
-            return (
-              <tr
-                key={s.studentId}
-                className={cn(
-                  'border-t border-border hover:bg-muted/40 transition-colors',
-                  atRisk && 'bg-rose-50/40',
-                )}
-              >
-                <td className="px-5 py-3 font-bold text-foreground">{s.studentName}</td>
-                <td className="px-5 py-3 text-muted-foreground">{s.classCount}</td>
-                <td className="px-5 py-3 text-right font-mono tabular-nums text-muted-foreground">
-                  {s.totalSessions}
-                </td>
-                <td
-                  className={cn(
-                    'px-5 py-3 text-right font-mono text-sm font-bold tabular-nums',
-                    atRisk ? 'text-rose-600' : s.attendancePct < 85 ? 'text-amber-600' : 'text-brand-ink',
-                  )}
-                >
-                  {s.attendancePct}%
-                </td>
-                <td className="px-5 py-3">
-                  <span
-                    className={cn(
-                      'inline-flex items-center rounded-full border px-2.5 py-0.5 text-[0.7rem] font-bold',
-                      band.className,
-                    )}
-                  >
-                    {band.label}
-                  </span>
-                </td>
-              </tr>
-            )
-          })}
-        </tbody>
-      </table>
-    </div>
+    <section className="panel @container">
+      <div className="panel-head">
+        <h2 className="section-title">Attendance by student</h2>
+        {students.length > 0 && (
+          <div className="flex w-full gap-2 @xl:hidden">
+            <select
+              aria-label="Sort students by"
+              className="field min-w-0"
+              value={sortKey}
+              onChange={e => toggle(e.target.value as SortKey)}
+            >
+              {Object.entries(labels).map(([key, label]) => (
+                <option key={key} value={key}>Sort by {label.toLowerCase()}</option>
+              ))}
+            </select>
+            <button
+              type="button"
+              className="btn btn-secondary shrink-0"
+              aria-label={asc ? 'Sort descending' : 'Sort ascending'}
+              onClick={() => toggle(sortKey)}
+            >
+              <Direction aria-hidden size={18} />
+            </button>
+          </div>
+        )}
+      </div>
+      {students.length === 0 ? <p className="empty-state">No student attendance recorded yet.</p> : (
+        <table className="data-table tabular-nums">
+          <caption className="sr-only">All-time attendance by student</caption>
+          <thead className="hidden @xl:table-header-group">
+            <tr>
+              {header('studentName')}
+              {header('classCount')}
+              {header('totalSessions')}
+              {header('attendancePct')}
+            </tr>
+          </thead>
+          <tbody>
+            {visible.map(student => {
+              const { studentId, studentName, classCount, totalSessions, attendancePct } = student
+              const band = riskBand(attendancePct)
+              return (
+                <tr key={studentId}>
+                  <th scope="row" className="font-semibold [overflow-wrap:anywhere]">
+                    {studentName}
+                    <span className="mt-1 block text-xs font-normal text-muted-foreground @xl:hidden">
+                      {classCount} {classCount === 1 ? 'class' : 'classes'} · {totalSessions} {totalSessions === 1 ? 'session' : 'sessions'}
+                    </span>
+                  </th>
+                  <td className="hidden text-right @xl:table-cell">{classCount}</td>
+                  <td className="hidden text-right @xl:table-cell">{totalSessions}</td>
+                  <td className="text-right">
+                    <div className="flex flex-col items-end justify-end gap-1 @xl:flex-row @xl:items-center @xl:gap-3">
+                      <strong>{attendancePct}%</strong>
+                      <span className={cn('inline-block min-w-18 rounded-full px-2 py-1 text-center text-xs font-semibold', band.style)}>
+                        {band.label}
+                      </span>
+                    </div>
+                  </td>
+                </tr>
+              )
+            })}
+          </tbody>
+        </table>
+      )}
+      {visible.length < students.length && (
+        <div className="flex flex-wrap items-center justify-between gap-2 border-t border-border px-4 py-3">
+          <span className="text-sm text-muted-foreground">Showing {visible.length} of {students.length}</span>
+          <button className="btn btn-secondary" type="button" onClick={() => setShowAll(true)}>Show all students</button>
+        </div>
+      )}
+    </section>
   )
 }

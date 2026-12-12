@@ -43,9 +43,10 @@ import { decodeJournal, encodeJournal, chunk } from './journal'
 import { createClient } from '@/lib/supabase/server'
 import { createAdminClient } from '@/lib/supabase/admin'
 import { enterDemoMode, exitDemoMode, resetDemoMode } from '@/app/actions/demo'
-import { markAttendance, signInKioskStudent, clearAttendance } from '@/app/actions/mobile'
+import { markAttendance, saveKioskAttendance, clearAttendance } from '@/app/actions/mobile'
 import { getMobileClasses, getMobileProfile, getMobileSession, getMobileSignInEntries } from '@/lib/mobile-queries'
 import { getTodayRoster, getTodaySessions } from '@/lib/queries/attendance'
+import { getHealthMetrics } from '@/lib/queries/health'
 import { getAllStudents, getStudent, getStudentYearHistory } from '@/lib/queries/students'
 import { getAttendanceSummary, getDailyAttendance, getMonthlyAttendanceDrops, getWeeklyAttendanceTrend } from '@/lib/queries/analytics'
 import { getAuditLog, getRecentEvents } from '@/lib/queries/activity'
@@ -176,19 +177,19 @@ describe('demo mode reads and writes never reach Supabase', () => {
     const session = (await (await createClient()).from('sessions').select('id, class_id').eq('session_date', today).eq('class_id', demoId(DEMO_KIND.class, 1)).single()).data
     expect(session).toBeTruthy()
 
-    expect(await markAttendance(session!.id, NICK, 'present')).toEqual({ error: null })
+    expect(await markAttendance(session!.id, NICK, 'present', null)).toEqual({ error: null })
     expect(cookieJar.get('tava_demo_state.0')).toBeTruthy()
 
     // A later request rebuilds the store from the seed + this browser's journal.
     const roster = (await getMobileSession(session!.id))!.roster
     expect(roster.find(r => r.studentId === NICK)?.status).toBe('present')
 
-    expect(await clearAttendance(session!.id, NICK)).toEqual({ error: null })
+    expect(await clearAttendance(session!.id, NICK, roster.find(r => r.studentId === NICK)!.markedAt)).toEqual({ error: null })
     expect((await getMobileSession(session!.id))!.roster.find(r => r.studentId === NICK)?.status).toBeNull()
 
     const kiosk = await getMobileSignInEntries()
     const nick = kiosk.find(e => e.studentId === NICK)!
-    expect((await signInKioskStudent(nick.sessionIds, NICK)).error).toBeNull()
+    expect((await saveKioskAttendance(NICK, nick.sessions, 'sign_in')).error).toBeNull()
 
     expect((await pairNfcChip(NICK, '04A1B2C3D4E5F6')).suffix).toBe('E5F6')
     expect(await getStudentNfcBinding(NICK)).toMatchObject({ chipUidSuffix: 'E5F6' })
@@ -201,7 +202,7 @@ describe('demo mode reads and writes never reach Supabase', () => {
 
   it('reset throws away demo changes; signing out leaves demo mode', async () => {
     const session = (await (await createClient()).from('sessions').select('id').eq('session_date', todayInTz()).eq('class_id', demoId(DEMO_KIND.class, 1)).single()).data!
-    await markAttendance(session.id, NICK, 'late')
+    await markAttendance(session.id, NICK, 'late', null)
     expect(cookieJar.has('tava_demo_state.0')).toBe(true)
 
     expect(await resetDemoMode()).toEqual({ error: null })
@@ -210,6 +211,13 @@ describe('demo mode reads and writes never reach Supabase', () => {
 
     await exitDemoMode()
     expect(cookieJar.has(DEMO_COOKIE)).toBe(false)
+    expectNoSupabase()
+  })
+
+  it('keeps demo health local and has no recorded app activity', async () => {
+    const metrics = await getHealthMetrics()
+    expect(metrics.daily).toHaveLength(14)
+    expect(metrics.daily.every(day => day.events === 0 && day.errors === 0)).toBe(true)
     expectNoSupabase()
   })
 
@@ -226,7 +234,7 @@ describe('demo mode reads and writes never reach Supabase', () => {
     const { data: sessions } = await client.from('sessions').select('id').eq('session_date', todayInTz())
     for (const s of sessions ?? []) {
       const { data: roster } = await client.rpc('get_session_roster', { p_session_id: s.id })
-      for (const row of roster ?? []) await markAttendance(s.id, row.student_id, 'present')
+      for (const row of roster ?? []) await markAttendance(s.id, row.student_id, 'present', null)
     }
     const encoded = [0, 1, 2, 3].map(i => cookieJar.get(`tava_demo_state.${i}`) ?? '').join('')
     expect(encoded.length).toBeGreaterThan(0)
@@ -314,7 +322,7 @@ describe('familiar names are the only Easter egg', () => {
       const student = students!.find(s => s.full_name === name)!
       const { data: enrollment } = await client.from('enrollments').select('class_id').eq('student_id', student.id).single()
       const session = sessions!.find(s => s.class_id === enrollment!.class_id)!
-      expect(await markAttendance(session.id, student.id, 'present')).toEqual({ error: null })
+      expect(await markAttendance(session.id, student.id, 'present', null)).toEqual({ error: null })
     }
     expectNoSupabase()
   })

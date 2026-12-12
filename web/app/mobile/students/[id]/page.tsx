@@ -1,11 +1,13 @@
-import Link from 'next/link'
 import { notFound } from 'next/navigation'
-import { ArrowLeft } from 'lucide-react'
+import { Avatar } from '@/components/dashboard/avatar'
+import { MobileBackLink } from '@/components/mobile/back-link'
+import { SessionDate } from '@/components/mobile/session-date'
+import { StudentDetailActions } from '@/components/mobile/student-detail-actions'
+import { StatusBadge } from '@/components/status-badge'
 import { getMobileProfile } from '@/lib/mobile-queries'
 import { classSummaryFromHistory, getStudent, getStudentResults, getStudentYearHistory } from '@/lib/queries/students'
-import { statusLabel, statusColor } from '@/lib/status'
-import { StudentDetailActions } from '@/components/mobile/student-detail-actions'
 
+export const metadata = { title: 'Student profile' }
 export const dynamic = 'force-dynamic'
 
 export default async function MobileStudentPage({ params }: { params: Promise<{ id: string }> }) {
@@ -22,53 +24,71 @@ export default async function MobileStudentPage({ params }: { params: Promise<{ 
   const records = yearHistory.slice(0, 12)
   const isAdmin = profile?.role === 'admin'
 
-  return <div className="space-y-5">
-    <Link href="/mobile/students" className="inline-flex min-h-11 items-center gap-2 text-sm font-bold text-brand"><ArrowLeft size={18} /> Students</Link>
-    <section className="rounded-[2rem] bg-brand p-6 text-white shadow-[0_18px_40px_rgba(25,55,117,.22)]">
-      <div className="grid h-16 w-16 place-items-center rounded-2xl bg-white/15 font-display text-2xl font-bold">{student.full_name.split(/\s+/).slice(0,2).map((part: string) => part[0]).join('').toUpperCase()}</div>
-      <h1 className="mt-4 font-display text-3xl font-semibold leading-tight">{student.full_name}</h1>
-      <p className="mt-1 text-sm text-blue-100">{[student.school, student.year_of_study].filter(Boolean).join(' · ') || 'No school details'}</p>
-      {student.notes && <p className="mt-4 rounded-xl bg-white/10 px-3 py-2 text-sm text-blue-50">{student.notes}</p>}
-    </section>
-
-    <StudentDetailActions student={student} initialResults={results} isAdmin={isAdmin} />
-
-    <section>
-      <h2 className="mb-3 text-xs font-black uppercase tracking-[.14em] text-brand/60">Attendance by class (last 12 months)</h2>
-      <div className="overflow-hidden rounded-[1.5rem] border border-brand/10 bg-white shadow-card">
-        {summaries.length
-          ? summaries.map(summary => (
-            <div key={summary.classId || summary.className} className="flex min-h-16 items-center gap-3 border-b border-brand/8 px-4 last:border-0">
-              <div className="min-w-0 flex-1">
-                <p className="truncate font-bold text-brand-ink">{summary.className}</p>
-                <p className="text-xs text-muted-foreground">{summary.totalSessions} sessions · {summary.presentCount} present · {summary.lateCount} late · {summary.absentCount} absent</p>
-              </div>
-              <p className="font-mono text-lg font-black text-brand">{summary.attendancePct === null ? '—' : `${summary.attendancePct}%`}</p>
-            </div>
-          ))
-          : <p className="p-7 text-center text-sm text-muted-foreground">No attendance in the last 12 months.</p>}
-      </div>
-      {!isAdmin && (
-        <p className="mt-2 text-xs text-muted-foreground">Showing only the classes you teach.</p>
-      )}
-    </section>
-
-    <section>
-      <h2 className="mb-3 text-xs font-black uppercase tracking-[.14em] text-brand/60">Recent register</h2>
-      <div className="space-y-2">
-        {records.map(record => (
-          <div key={record.id} className="flex items-center gap-3 rounded-2xl border border-brand/10 bg-white p-4 shadow-card">
-            <div className="min-w-0 flex-1">
-              <p className="font-bold text-brand-ink">{record.className}</p>
-              <p className="font-mono text-xs text-muted-foreground">{record.sessionDate}</p>
-            </div>
-            <span className={`rounded-full border px-2.5 py-1 text-xs font-bold ${statusColor(record.status)}`}>
-              {statusLabel(record.status, record.absenceInformed)}
-            </span>
+  return (
+    <>
+      <MobileBackLink href="/mobile/students">Students</MobileBackLink>
+      <div className="page-stack">
+        <div className="flex items-center gap-3">
+          <div aria-hidden="true"><Avatar name={student.full_name} size="lg" /></div>
+          <div className="min-w-0">
+            <h1 className="font-display text-2xl leading-tight font-bold tracking-tight sm:text-3xl">{student.full_name}</h1>
+            <p className="mt-1 text-sm text-muted-foreground">
+              {[student.school, student.year_of_study].filter(Boolean).join(' · ') || 'No school details'}
+            </p>
           </div>
-        ))}
-        {records.length === 0 && <p className="rounded-2xl bg-white p-7 text-center text-sm text-muted-foreground shadow-card">No records yet.</p>}
+        </div>
+        {student.notes && (
+          <div className="rounded-xl bg-brand-soft px-4 py-3 text-sm">
+            <h2 className="font-bold">Notes</h2>
+            <p className="mt-1 whitespace-pre-wrap">{student.notes}</p>
+          </div>
+        )}
+
+        <StudentDetailActions student={student} initialResults={results} isAdmin={isAdmin} />
+
+        <section className="panel">
+          <div className="panel-head">
+            <h2 className="section-title">Attendance by class</h2>
+            <span className="text-sm text-muted-foreground">Last 12 months</span>
+          </div>
+          {summaries.length ? (
+            <div className="divide-y">
+              {summaries.map(summary => (
+                <div key={summary.classId || summary.className} className="panel-body tabular-nums">
+                  <div className="flex items-baseline justify-between gap-3">
+                    <h3 className="font-semibold">{summary.className}</h3>
+                    <span className="shrink-0 text-lg font-bold text-brand">
+                      {summary.attendancePct === null ? '—' : `${summary.attendancePct}%`}
+                    </span>
+                  </div>
+                  <p className="mt-1 text-sm text-muted-foreground">
+                    {summary.totalSessions} session{summary.totalSessions === 1 ? '' : 's'} · {summary.presentCount} present · {summary.lateCount} late · {summary.absentCount} absent
+                  </p>
+                </div>
+              ))}
+            </div>
+          ) : (
+            <p className="empty-state">No attendance in the last 12 months.</p>
+          )}
+          {!isAdmin && <p className="border-t px-4 py-3 text-sm text-muted-foreground sm:px-5">Only classes you teach are shown.</p>}
+        </section>
+
+        <section className="panel">
+          <div className="panel-head"><h2 className="section-title">Recent register</h2></div>
+          <div className="divide-y">
+            {records.map(record => (
+              <div key={record.id} className="flex flex-wrap items-center gap-x-3 gap-y-2 px-4 py-3 sm:px-5">
+                <div className="min-w-0 flex-1 basis-32">
+                  <p className="font-semibold">{record.className}</p>
+                  <p className="mt-0.5 text-sm text-muted-foreground"><SessionDate date={record.sessionDate} /></p>
+                </div>
+                <StatusBadge status={record.status} absenceInformed={record.absenceInformed} />
+              </div>
+            ))}
+            {records.length === 0 && <p className="empty-state">No records yet.</p>}
+          </div>
+        </section>
       </div>
-    </section>
-  </div>
+    </>
+  )
 }

@@ -2,6 +2,7 @@ import { PageHeader } from '@/components/dashboard/page-header'
 import { getAuditActors, getAuditLog, getRecentEvents } from '@/lib/queries/activity'
 import { ActivityClient } from './activity-client'
 
+export const metadata = { title: 'Activity' }
 export const dynamic = 'force-dynamic'
 
 export default async function ActivityPage({
@@ -23,8 +24,8 @@ export default async function ActivityPage({
   ])
 
   return (
-    <div className="max-w-7xl mx-auto space-y-6">
-      <PageHeader title="Activity" subtitle="Staff changes and app events" />
+    <div className="page-stack">
+      <PageHeader title="Activity" subtitle="Staff changes and app events in Singapore time." />
       <ActivityClient audit={audit} actors={actors} events={events} />
     </div>
   )

@@ -2,7 +2,7 @@
 
 import { cn } from '@/lib/utils'
 
-interface SwitchProps {
+type Props = {
   checked: boolean
   onCheckedChange: (checked: boolean) => void
   disabled?: boolean
@@ -10,29 +10,19 @@ interface SwitchProps {
   'aria-label'?: string
 }
 
-export function Switch({ checked, onCheckedChange, disabled, id, ...rest }: SwitchProps) {
+export function Switch({ checked, onCheckedChange, ...props }: Props) {
   return (
     <button
       type="button"
       role="switch"
-      id={id}
       aria-checked={checked}
-      disabled={disabled}
       onClick={() => onCheckedChange(!checked)}
-      className={cn(
-        'relative inline-flex h-6 w-11 flex-shrink-0 cursor-pointer items-center rounded-full transition-colors',
-        'focus:outline-none focus-visible:ring-2 focus-visible:ring-brand/30',
-        'disabled:cursor-not-allowed disabled:opacity-50',
-        checked ? 'bg-brand' : 'bg-muted'
-      )}
-      {...rest}
+      className="inline-flex size-11 shrink-0 items-center rounded-lg disabled:opacity-55"
+      {...props}
     >
-      <span
-        className={cn(
-          'inline-block h-5 w-5 transform rounded-full bg-white shadow transition-transform',
-          checked ? 'translate-x-5' : 'translate-x-0.5'
-        )}
-      />
+      <span className={cn('flex h-6 w-11 items-center rounded-full transition-colors', checked ? 'bg-brand' : 'bg-slate-500')}>
+        <span className={cn('size-5 rounded-full bg-white shadow-xs transition-transform', checked ? 'translate-x-[22px]' : 'translate-x-0.5')} />
+      </span>
     </button>
   )
 }

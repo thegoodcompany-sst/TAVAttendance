@@ -2,7 +2,7 @@
 
 import { revalidatePath } from 'next/cache'
 import { requireAdmin } from '@/lib/admin'
-import { isFeatureEnabled } from '@/lib/feature-flags'
+import { hasFeature } from '@/lib/feature-flags'
 
 export type AwardType = 'perfect_attendance' | 'punctuality'
 
@@ -11,9 +11,9 @@ export async function giveAward(
   awardType: AwardType,
   period: string
 ): Promise<{ error: string | null }> {
-  const { error: authErr, supabase, user } = await requireAdmin()
+  const { error: authErr, supabase, user, enabledFlags } = await requireAdmin()
   if (authErr) return { error: authErr }
-  if (!(await isFeatureEnabled('awards'))) return { error: 'Awards are not enabled.' }
+  if (!hasFeature(enabledFlags, 'awards')) return { error: 'Awards are not enabled.' }
 
   if (awardType !== 'perfect_attendance' && awardType !== 'punctuality') {
     return { error: 'Unknown award type.' }
@@ -34,7 +34,7 @@ export async function giveAward(
     student_id: studentId,
     award_type: awardType,
     period,
-    awarded_by: user!.id,
+    awarded_by: user.id,
   })
   if (error) return { error: error.message }
 

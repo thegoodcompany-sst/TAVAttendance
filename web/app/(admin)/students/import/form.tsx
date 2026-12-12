@@ -2,14 +2,10 @@
 
 import { useMemo, useState, useTransition } from 'react'
 import { useRouter } from 'next/navigation'
-import { Upload, CheckCircle2 } from 'lucide-react'
+import { Upload } from 'lucide-react'
 import { bulkImportStudents, type BulkImportResult } from '@/app/actions/students'
 import { parseStudentCsv } from '@/lib/csv'
-import { Button } from '@/components/ui/button'
 import { NricWarning } from '@/components/nric-warning'
-
-const inputClass =
-  'w-full rounded-lg border border-input bg-white px-3 py-2.5 text-sm font-mono shadow-xs focus:border-brand focus:outline-none focus:ring-2 focus:ring-brand/20 transition-shadow'
 
 export function ImportForm() {
   const router = useRouter()
@@ -27,97 +23,86 @@ export function ImportForm() {
     }
   }, [text])
 
-  const handleImport = () => {
-    if (isPending || parseError || result) return
+  const ready = consent && parsed.length > 0 && !parseError && !result && !isPending
+
+  function handleImport() {
+    if (!ready) return
     setError(null)
-    if (parsed.length === 0) {
-      setError('No rows to import.')
-      return
-    }
     startTransition(async () => {
-      const res = await bulkImportStudents(
-        parsed.map(r => ({
-          fullName: r.fullName,
-          dateOfBirth: r.dateOfBirth,
-          school: r.school,
-          yearOfStudy: r.yearOfStudy,
-          notes: r.notes,
-        })),
-        consent
-      )
-      if (res.error) {
-        setError(res.error)
-      } else {
-        setResult(res)
-        router.refresh()
+      try {
+        const res = await bulkImportStudents(parsed, consent)
+        if (res.error) setError(res.error)
+        else {
+          setResult(res)
+          setConsent(false)
+          router.refresh()
+        }
+      } catch {
+        setError('We couldn’t confirm the import. Check the student list before importing again.')
       }
     })
   }
 
   return (
-    <div className="space-y-5">
-      <div className="space-y-1.5">
-        <label className="text-sm font-medium" htmlFor="csv">CSV rows</label>
+    <div className="panel-body space-y-5">
+      <div>
+        <div className="mb-1.5 flex flex-wrap items-center justify-between gap-2">
+          <label className="field-label mb-0" htmlFor="csv">CSV rows</label>
+          <span role="status" className="text-sm text-muted-foreground tabular-nums">
+            {parsed.length} row{parsed.length === 1 ? '' : 's'} detected
+          </span>
+        </div>
         <textarea
           id="csv"
-          rows={8}
+          rows={7}
           value={text}
+          autoComplete="off"
+          spellCheck={false}
           disabled={isPending}
+          aria-describedby="nric-warning"
+          aria-invalid={!!parseError}
           onChange={e => {
             setText(e.target.value)
             setResult(null)
             setError(null)
           }}
-          className={inputClass}
-          placeholder={'full_name, date_of_birth, school, year_of_study, notes\nTan Wei Lin,2010-04-12,Raffles,Sec 2,'}
+          className="field font-mono"
+          placeholder="Full name,2010-04-12,School,Sec 2,"
         />
-        <div className="flex items-center justify-between">
-          <NricWarning />
-          <span className="text-xs text-muted-foreground">{parsed.length} row{parsed.length !== 1 ? 's' : ''} detected</span>
-        </div>
+        <NricWarning />
       </div>
 
-      {/* Consent attestation gate */}
-      <label className="flex items-start gap-3 rounded-xl border border-border bg-surface px-4 py-3 cursor-pointer">
+      <label className="flex cursor-pointer items-start gap-3 rounded-xl bg-brand-soft p-4 text-sm text-brand-ink">
         <input
           type="checkbox"
           checked={consent}
-          disabled={isPending}
+          disabled={isPending || !!result}
           onChange={e => setConsent(e.target.checked)}
-          className="mt-0.5 h-4 w-4 rounded border-input accent-brand"
+          className="size-5 shrink-0 accent-brand"
         />
-        <span className="text-sm text-foreground">
-          Parent/guardian consent has been obtained for all students in this import.
-        </span>
+        I confirm that a parent or guardian has consented to data collection for every student in this import.
       </label>
 
-      {(parseError || error) && (
-        <p role="alert" className="text-sm text-destructive bg-destructive/5 border border-destructive/20 rounded-lg px-3 py-2.5">
-          {parseError || error}
-        </p>
-      )}
+      {(parseError || error) && <p role="alert" className="notice notice-error">{parseError || error}</p>}
 
       {result && (
-        <div role="status" className="text-sm bg-brand-soft border border-brand/20 rounded-lg px-3 py-2.5 space-y-1.5">
-          <p className="flex items-center gap-2 text-brand-ink font-medium">
-            <CheckCircle2 size={14} />
-            Imported {result.created} student{result.created !== 1 ? 's' : ''}.
-          </p>
-          <p>Replace the CSV with only new or corrected skipped rows before importing again.</p>
+        <div role="status" className={`notice space-y-2 wrap-anywhere ${result.skipped.length ? 'notice-warning' : 'notice-success'}`}>
+          <p className="font-semibold">Imported {result.created} student{result.created === 1 ? '' : 's'}.</p>
           {result.skipped.length > 0 && (
-            <ul className="text-xs text-muted-foreground list-disc pl-5">
+            <ul className="list-disc pl-5">
               {result.skipped.map(s => (
-                <li key={s.row}>Row {s.row} skipped: {s.reason}</li>
+                <li key={s.row}>Row {s.row} – {s.reason}</li>
               ))}
             </ul>
           )}
+          <p>Check the student list before retrying. Import only rows that are still missing.</p>
         </div>
       )}
 
-      <Button onClick={handleImport} className="w-full gap-2" disabled={isPending || !consent || parsed.length === 0 || !!parseError || !!result}>
-        <Upload size={15} />
-        {isPending ? 'Importing…' : `Import ${parsed.length || ''} student${parsed.length !== 1 ? 's' : ''}`.trim()}
-      </Button>
+      <button type="button" onClick={handleImport} className="btn btn-primary w-full" disabled={!ready}>
+        <Upload size={17} aria-hidden />
+        {isPending ? 'Importing…' : parsed.length ? `Import ${parsed.length} student${parsed.length === 1 ? '' : 's'}` : 'Import students'}
+      </button>
     </div>
   )
 }

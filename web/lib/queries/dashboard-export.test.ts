@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from 'vitest'
 import { EXPORT_FILES, fetchExportRows, fetchStudySpaceReferences } from './dashboard-export'
 
-function clientFor(pages: Array<{ data: Record<string, unknown>[] | null; error: unknown }>) {
+function clientFor(pages: Array<{ data: Record<string, unknown>[] | null; error: unknown; count?: number }>) {
   const query = {
     select: vi.fn().mockReturnThis(),
     eq: vi.fn().mockReturnThis(),
@@ -68,18 +68,18 @@ describe('dashboard export queries', () => {
   })
 
   it('paginates using a unique order and an explicit column projection', async () => {
-    const firstPage = Array.from({ length: 1000 }, (_, id) => ({ id: String(id) }))
+    const firstPage = Array.from({ length: 1000 }, (_, id) => ({ id: String(id).padStart(4, '0') }))
     const { client, query } = clientFor([
       { data: firstPage, error: null },
       { data: [{ id: '1000' }], error: null },
     ])
     const rows = await fetchExportRows(client, { table: 'students', columns: ['id', 'full_name'] })
     expect(rows).toHaveLength(1001)
-    expect(query.select).toHaveBeenNthCalledWith(1, 'id,full_name')
+    expect(query.select).toHaveBeenNthCalledWith(1, 'id,full_name', { count: 'exact' })
     expect(query.order).toHaveBeenNthCalledWith(1, 'id', { ascending: true })
     expect(query.order).toHaveBeenNthCalledWith(2, 'id', { ascending: true })
     expect(query.limit).toHaveBeenCalledWith(1000)
-    expect(query.gt.mock.calls).toEqual([['id', '999'], ['id', '1000']])
+    expect(query.gt.mock.calls).toEqual([['id', '0999'], ['id', '1000']])
     expect(query.overrideTypes).toHaveBeenCalledTimes(3)
   })
 
@@ -95,7 +95,7 @@ describe('dashboard export queries', () => {
     await fetchExportRows(client, { table, columns: ['id'] })
     expect(query.select).toHaveBeenCalledTimes(2)
     expect(query.eq.mock.calls).toEqual([[filter, false], [filter, false]])
-    expect(query.select).toHaveBeenCalledWith(projection)
+    expect(query.select).toHaveBeenCalledWith(projection, table === 'classes' ? { count: 'exact' } : undefined)
     expect(query.eq).toHaveBeenCalledWith(filter, false)
   })
 
@@ -109,8 +109,8 @@ describe('dashboard export queries', () => {
       { data: [{ id: 'study-assignment', class_id: 'study' }], error: null },
     ])
     const references = await fetchStudySpaceReferences(client)
-    expect(query.select).toHaveBeenNthCalledWith(1, 'id,is_study_space')
-    expect(query.select).toHaveBeenNthCalledWith(2, 'id,class_id,class:classes!inner(is_study_space)')
+    expect(query.select).toHaveBeenNthCalledWith(1, 'id,is_study_space', { count: 'exact' })
+    expect(query.select).toHaveBeenNthCalledWith(2, 'id,class_id,class:classes!inner(is_study_space)', undefined)
     expect(query.eq).toHaveBeenCalledWith('is_study_space', true)
     expect(query.eq).toHaveBeenCalledWith('class.is_study_space', true)
     expect(references.sessions).toEqual([{ id: 'study-session', class_id: 'study' }])
@@ -138,6 +138,20 @@ describe('dashboard export queries', () => {
     const { client, query } = clientFor([{ data: [], error: null }])
     await fetchExportRows(client, EXPORT_FILES.find(file => file.table === 'feature_flags')!)
     expect(query.order).toHaveBeenCalledWith('key', { ascending: true })
+  })
+
+  it('completes small tables in one request while detecting a missing or repeated cursor', async () => {
+    const file = { table: 'students', columns: ['id'] }
+    const one = { data: [{ id: 'a' }], count: 1, error: null }
+    const { client, from } = clientFor([one])
+    expect(await fetchExportRows(client, file)).toEqual(one.data)
+    expect(from).toHaveBeenCalledTimes(1)
+
+    for (const bad of [{}, { id: null }, { id: 'a' }]) {
+      const stuck = clientFor([{ ...one, count: 2 }, { data: [bad], error: null }])
+      await expect(fetchExportRows(stuck.client, file)).rejects.toThrow('Could not export students.')
+      expect(stuck.from).toHaveBeenCalledTimes(2)
+    }
   })
 
   it('fails the export rather than returning a partial dataset after a query error', async () => {

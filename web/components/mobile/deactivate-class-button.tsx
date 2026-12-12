@@ -1,21 +1,30 @@
 'use client'
 
-import { useState, useTransition } from 'react'
+import { useActionFeedback } from '@/components/use-action-feedback'
 import { useRouter } from 'next/navigation'
+import { DeactivateButton } from './deactivate-button'
 import { deactivateClass } from '@/app/actions/mobile'
 
 export function DeactivateClassButton({ classId, className }: { classId: string; className: string }) {
   const router = useRouter()
-  const [error, setError] = useState<string | null>(null)
-  const [isPending, startTransition] = useTransition()
-  function run() {
-    if (!window.confirm(`Hide ${className}? Its sessions and attendance history will be preserved.`)) return
-    startTransition(async () => {
+  const { pending: isPending, error, run } = useActionFeedback(
+    'We couldn’t confirm the change. Check the class list before trying again.',
+  )
+
+  function deactivate() {
+    run(async () => {
       const result = await deactivateClass(classId)
-      if (result.error) return setError(result.error)
+      if (result.error) return result
       router.push('/mobile/classes')
-      router.refresh()
+      return result
     })
   }
-  return <div><button type="button" onClick={run} disabled={isPending} className="min-h-12 w-full rounded-2xl border border-red-200 bg-red-50 text-sm font-black text-red-700">{isPending ? 'Hiding…' : 'Deactivate class'}</button>{error && <p role="alert" className="mt-2 text-sm text-red-700">{error}</p>}</div>
+
+  return (
+    <div className="text-center">
+      <DeactivateButton kind="class" name={className} disabled={isPending} onConfirm={deactivate} />
+      {isPending && <p role="status" className="mt-3">Deactivating class…</p>}
+      {error && <p role="alert" className="notice notice-error mt-3">{error}</p>}
+    </div>
+  )
 }

@@ -1,6 +1,7 @@
 import 'server-only'
 
 import type { SupabaseClient } from '@supabase/supabase-js'
+import { cache } from 'react'
 
 type RpcClient = Pick<SupabaseClient, 'rpc'>
 
@@ -10,7 +11,7 @@ type RpcClient = Pick<SupabaseClient, 'rpc'>
  * application environment variable from drifting away from destructive RPC
  * authorization.
  */
-export async function isSuperadmin(supabase: RpcClient): Promise<boolean> {
+export const isSuperadmin = cache(async (supabase: RpcClient): Promise<boolean> => {
   const { data, error } = await supabase.rpc('is_superadmin')
   return !error && data === true
-}
+})

@@ -2,11 +2,11 @@
 
 import { useRef, useState, useTransition } from 'react'
 import { useRouter } from 'next/navigation'
+import { Upload } from 'lucide-react'
 import {
   finalizeResultSlipUpload,
   prepareResultSlipUpload,
 } from '@/app/actions/parent-portal'
-import { createClient } from '@/lib/supabase/client'
 
 const ALLOWED_TYPES = new Set(['application/pdf', 'image/jpeg', 'image/png'])
 const MAX_BYTES = 10 * 1024 * 1024
@@ -14,6 +14,15 @@ const MAX_BYTES = 10 * 1024 * 1024
 function optionalNumber(formData: FormData, name: string): number | null {
   const raw = String(formData.get(name) ?? '').trim()
   return raw ? Number(raw) : null
+}
+
+function examDetails(formData: FormData) {
+  return {
+    examName: String(formData.get('exam_name') ?? ''),
+    subject: String(formData.get('subject') ?? '') || null,
+    score: optionalNumber(formData, 'score'),
+    maxScore: optionalNumber(formData, 'max_score'),
+  }
 }
 
 export function UploadForm({ studentId }: { studentId: string }) {
@@ -31,17 +40,20 @@ export function UploadForm({ studentId }: { studentId: string }) {
   const [recoveryRequired, setRecoveryRequired] = useState(false)
   const [metadataLocked, setMetadataLocked] = useState(false)
   const [hasAttempt, setHasAttempt] = useState(false)
+  const [saved, setSaved] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const [isPending, startTransition] = useTransition()
 
   const handleSubmit = (e: React.FormEvent<HTMLFormElement>) => {
     e.preventDefault()
+    if (isPending) return
+    setSaved(false)
     setError(null)
     const formData = new FormData(e.currentTarget)
     const file = formData.get('file')
     startTransition(async () => {
       if (!attempt.current && (!(file instanceof File) || file.size === 0)) {
-        setError('A file is required.')
+        setError('Choose a non-empty file to upload.')
         return
       }
       if (!attempt.current && file instanceof File && !ALLOWED_TYPES.has(file.type)) {
@@ -49,7 +61,7 @@ export function UploadForm({ studentId }: { studentId: string }) {
         return
       }
       if (!attempt.current && file instanceof File && file.size > MAX_BYTES) {
-        setError('File must be under 10MB.')
+        setError('Choose a file that’s 10 MB or smaller.')
         return
       }
 
@@ -67,13 +79,17 @@ export function UploadForm({ studentId }: { studentId: string }) {
           }
 
           attempt.current = {
-            file, path: prepared.path, token: prepared.token, uploaded: false, editMetadata: false, recoveryRequired: false,
+            file,
+            path: prepared.path,
+            token: prepared.token,
+            uploaded: false,
+            editMetadata: false,
+            recoveryRequired: false,
             upload: {
-              path: prepared.path, fileType: file.type, fileSize: file.size,
-              examName: String(formData.get('exam_name') ?? ''),
-              subject: String(formData.get('subject') ?? '') || null,
-              score: optionalNumber(formData, 'score'),
-              maxScore: optionalNumber(formData, 'max_score'),
+              path: prepared.path,
+              fileType: file.type,
+              fileSize: file.size,
+              ...examDetails(formData),
             },
           }
         }
@@ -81,26 +97,19 @@ export function UploadForm({ studentId }: { studentId: string }) {
         const current = attempt.current
         if (!current) return
         if (current.editMetadata) {
-          current.upload = {
-            ...current.upload,
-            examName: String(formData.get('exam_name') ?? ''),
-            subject: String(formData.get('subject') ?? '') || null,
-            score: optionalNumber(formData, 'score'),
-            maxScore: optionalNumber(formData, 'max_score'),
-          }
+          current.upload = { ...current.upload, ...examDetails(formData) }
           current.editMetadata = false
         }
         setMetadataLocked(true)
         if (!current.uploaded) {
+          const { createClient } = await import('@/lib/supabase/client')
           const supabase = createClient()
           const { error: uploadError } = await supabase.storage
             .from('result-slips')
             .uploadToSignedUrl(current.path, current.token, current.file, {
               contentType: current.file.type,
             })
-          // A previous upload may have succeeded even if its response was lost.
-          // A duplicate is only a reason to try trusted verification, never proof
-          // that the stored contents are valid.
+          // A lost response can look like a duplicate. Only server verification proves success.
           const alreadyPresent = uploadError && (
             uploadError.statusCode === '409' ||
             ('code' in uploadError && uploadError.code === 'ResourceAlreadyExists') ||
@@ -134,6 +143,7 @@ export function UploadForm({ studentId }: { studentId: string }) {
           setHasAttempt(false)
           setMetadataLocked(false)
           formRef.current?.reset()
+          setSaved(true)
           router.refresh()
         }
       } catch {
@@ -142,27 +152,56 @@ export function UploadForm({ studentId }: { studentId: string }) {
     })
   }
 
-  const inputClass =
-    'w-full rounded-lg border border-input bg-white px-3 py-2 text-sm focus:border-brand focus:outline-none focus:ring-2 focus:ring-brand/20'
-
   return (
-    <form ref={formRef} onSubmit={handleSubmit} className="space-y-3">
-      <fieldset disabled={isPending || metadataLocked} className="space-y-3">
-        <input name="exam_name" placeholder="Exam name (e.g. Mid-Year Maths)" required className={inputClass} />
-        <div className="flex gap-3">
-          <input name="subject" placeholder="Subject (optional)" className={inputClass} />
-          <input name="score" type="number" step="any" placeholder="Score" className={inputClass} />
-          <input name="max_score" type="number" step="any" placeholder="Out of" className={inputClass} />
+    <form
+      ref={formRef}
+      onSubmit={handleSubmit}
+      onChange={() => setSaved(false)}
+      aria-busy={isPending}
+      autoComplete="off"
+    >
+      <fieldset disabled={isPending || metadataLocked} className="grid min-w-0 grid-cols-2 gap-4 sm:grid-cols-4">
+        <div className="col-span-2 sm:col-span-4">
+          <label htmlFor="exam-name" className="field-label">Exam name</label>
+          <input id="exam-name" name="exam_name" maxLength={200} placeholder="e.g. Mid-year Mathematics" required className="field" />
+        </div>
+        <div className="col-span-2">
+          <label htmlFor="exam-subject" className="field-label">
+            Subject <span className="font-normal text-muted-foreground">(optional)</span>
+          </label>
+          <input id="exam-subject" name="subject" maxLength={100} className="field" />
+        </div>
+        <div>
+          <label htmlFor="exam-score" className="field-label">
+            Score <span className="font-normal text-muted-foreground">(optional)</span>
+          </label>
+          <input id="exam-score" name="score" type="number" min={0} step="any" inputMode="decimal" className="field" />
+        </div>
+        <div>
+          <label htmlFor="exam-max" className="field-label">
+            Out of <span className="font-normal text-muted-foreground">(optional)</span>
+          </label>
+          <input id="exam-max" name="max_score" type="number" min={0} step="any" inputMode="decimal" className="field" />
+        </div>
+        <div className="col-span-2 mb-2 sm:col-span-4">
+          <label htmlFor="slip-file" className="field-label">Result slip file</label>
+          <p id="slip-formats" className="text-sm text-muted-foreground">PDF, JPG or PNG, up to 10 MB.</p>
         </div>
       </fieldset>
-      <input name="file" type="file" accept="application/pdf,image/jpeg,image/png" required disabled={isPending || hasAttempt} className="block text-sm" />
-      <div className="flex items-center gap-3">
-        <button
-          type="submit"
-          disabled={isPending}
-          className="inline-flex items-center gap-1 text-sm font-medium text-primary-foreground bg-primary hover:bg-primary/80 px-3 py-1.5 rounded-lg transition-colors disabled:opacity-50"
-        >
-          {isPending ? 'Uploading…' : recoveryRequired ? 'Retry recovery' : 'Upload slip'}
+      <input
+        id="slip-file"
+        name="file"
+        type="file"
+        accept="application/pdf,image/jpeg,image/png"
+        aria-describedby="slip-formats"
+        required
+        disabled={isPending || hasAttempt}
+        className="field block min-w-0 cursor-pointer overflow-hidden text-ellipsis file:mr-3 file:cursor-pointer file:rounded-md file:bg-brand-soft file:px-3 file:py-2 file:font-semibold file:text-brand"
+      />
+      <div className="mt-4 flex flex-wrap items-center gap-2">
+        <button type="submit" disabled={isPending} className="btn btn-primary w-full sm:w-auto">
+          <Upload size={17} aria-hidden />
+          {isPending ? 'Uploading…' : recoveryRequired ? 'Retry recovery' : hasAttempt ? 'Resume upload' : 'Upload slip'}
         </button>
         {hasAttempt && !recoveryRequired && (
           <button
@@ -176,13 +215,14 @@ export function UploadForm({ studentId }: { studentId: string }) {
               const fileInput = formRef.current?.elements.namedItem('file')
               if (fileInput instanceof HTMLInputElement) fileInput.value = ''
             }}
-            className="text-sm font-medium text-primary disabled:opacity-50"
+            className="btn btn-secondary w-full sm:w-auto"
           >
-            Start over / change file
+            Change file
           </button>
         )}
-        {error && <p className="text-xs text-destructive">{error}</p>}
       </div>
+      {error && <p role="alert" className="notice notice-error mt-3">{error}</p>}
+      {saved && <p role="status" className="notice notice-success mt-3">Result slip sent to TAVA for review.</p>}
     </form>
   )
 }

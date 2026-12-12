@@ -1,0 +1,150 @@
+import assert from 'node:assert/strict'
+import { spawn } from 'node:child_process'
+import { once } from 'node:events'
+import { readFile } from 'node:fs/promises'
+import { createRequire } from 'node:module'
+import { createInterface } from 'node:readline'
+import { test } from 'node:test'
+import axe from 'axe-core'
+import { chromium } from 'playwright-core'
+
+async function startApp(t) {
+  const next = createRequire(import.meta.url).resolve('next/dist/bin/next')
+  const child = spawn(process.execPath, [next, 'start', '-H', '127.0.0.1', '-p', '0'], {
+    stdio: ['ignore', 'pipe', 'inherit'],
+    env: {
+      PATH: process.env.PATH,
+      NODE_ENV: 'production',
+      NEXT_TELEMETRY_DISABLED: '1',
+      NEXT_PUBLIC_SUPABASE_URL: 'http://127.0.0.1:1',
+      NEXT_PUBLIC_SUPABASE_ANON_KEY: 'ci-placeholder-anon-key',
+    },
+  })
+  t.after(async () => {
+    if (child.exitCode === null && child.kill()) await once(child, 'exit')
+  })
+  let origin
+  for await (const line of createInterface({ input: child.stdout })) {
+    origin ??= line.match(/http:\/\/127\.0\.0\.1:\d+/)?.[0]
+    if (origin && line.includes('Ready')) return origin
+  }
+  throw new Error('The production build did not start')
+}
+
+async function checkPage(page, title) {
+  await page.waitForFunction(expected => document.title === expected, title + ' · TAVA Attendance')
+  await page.evaluate(async () => {
+    await document.fonts.ready
+    await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))
+  })
+  assert.equal(await page.evaluate(() => {
+    const root = document.documentElement
+    return root.scrollWidth - root.clientWidth
+  }), 0, 'The document scrolls horizontally')
+
+  if (!await page.evaluate(() => !!window.axe)) await page.addScriptTag({ content: axe.source })
+  const issues = await page.evaluate(async () => {
+    const { violations } = await window.axe.run(document, {
+      runOnly: { type: 'tag', values: ['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa', 'wcag22aa'] },
+      resultTypes: ['violations'],
+    })
+    return violations.map(v => [v.id, v.nodes.map(n => n.target)])
+  })
+  assert.deepEqual(issues, [])
+}
+
+test('the production build includes the feature controls and data export', async () => {
+  const routes = Object.values(JSON.parse(await readFile('.next/app-path-routes-manifest.json', 'utf8')))
+  for (const path of ['/feature-flags', '/api/export']) assert.ok(routes.includes(path), path)
+})
+
+test('the built app works with a keyboard and a narrow screen using only demo data', { timeout: 90_000 }, async t => {
+  const origin = await startApp(t)
+  const browser = await chromium.launch({ executablePath: process.env.CHROME_PATH })
+  t.after(() => browser.close())
+  const page = await browser.newPage({
+    viewport: { width: 320, height: 568 },
+    reducedMotion: 'reduce',
+    serviceWorkers: 'block',
+  })
+  const errors = []
+  const button = name => page.getByRole('button', { name, exact: true })
+  const heading = name => page.getByRole('heading', { name, exact: true })
+  const link = name => page.getByRole('link', { name, exact: true })
+  page.setDefaultTimeout(10_000)
+  page.on('pageerror', error => errors.push(error.name))
+  page.on('response', response => {
+    if (response.status() >= 400) errors.push(response.status())
+  })
+  await page.route('**/*', route => {
+    if (new URL(route.request().url()).origin === origin) return route.continue()
+    errors.push('External network request')
+    return route.abort()
+  })
+
+  await page.goto(origin + '/login')
+  await checkPage(page, 'Sign in')
+  assert.equal(await page.evaluate(() => performance.getEntriesByType('resource').some(e => /arrival.*\.avif/.test(e.name))), false)
+  const email = page.getByRole('textbox', { name: 'Email address' })
+  await email.fill('volunteer@example.invalid')
+  await page.setViewportSize({ width: 568, height: 320 })
+  await page.evaluate(() => { document.documentElement.style.fontSize = '200%' })
+  await checkPage(page, 'Sign in')
+  await page.evaluate(() => { document.documentElement.style.removeProperty('font-size') })
+  await page.setViewportSize({ width: 320, height: 568 })
+  assert.equal(await email.inputValue(), 'volunteer@example.invalid')
+  await button('Show password').press('Enter')
+  assert.equal(await page.locator('#password').getAttribute('type'), 'text')
+  await button('Try the demo').press('Enter')
+  await heading('Student arrivals').waitFor()
+  await checkPage(page, 'Today')
+
+  const note = button('Add note for P5 English')
+  await note.press('Enter')
+  const field = page.getByRole('textbox', { name: /Session note/ })
+  await field.fill('Meet by the library')
+  await button('Cancel').press('Enter')
+  await note.waitFor()
+  assert.ok(await note.evaluate(e => e === document.activeElement))
+  await note.press('Enter')
+  assert.equal(await field.inputValue(), '')
+  await field.fill('Meet by the library')
+  await button('Save note').click()
+  await page.getByText('Meet by the library', { exact: true }).waitFor()
+
+  await button('Open menu').click()
+  const drawer = page.getByRole('dialog', { name: 'Navigation' })
+  await drawer.waitFor()
+  await page.keyboard.press('Escape')
+  await drawer.waitFor({ state: 'hidden' })
+  await button('Open menu').click()
+  await drawer.getByRole('link', { name: 'Overview' }).click()
+  await heading('Overview').waitFor()
+  await drawer.waitFor({ state: 'hidden' })
+  await page.getByRole('searchbox').fill('nick chan')
+  await page.getByText('1 student', { exact: true }).waitFor()
+  await checkPage(page, 'Overview')
+
+  await page.setViewportSize({ width: 1280, height: 800 })
+  await link('Today').click()
+  await page.getByText('Meet by the library', { exact: true }).waitFor()
+  await page.getByRole('link', { name: /^P5 English/ }).click()
+  await heading('Class register').waitFor()
+  await button('Mark Nick Chan Present').click()
+  await button('Clear Present for Nick Chan').waitFor()
+  await page.getByRole('button', { name: /^Mark remaining absent/ }).click()
+  await page.getByRole('dialog').getByRole('button', { name: 'Cancel' }).click()
+  await page.getByRole('dialog').waitFor({ state: 'hidden' })
+  await button('Mark Ryan Teo Absent').waitFor()
+  await checkPage(page, 'Class register')
+  await page.reload()
+  await button('Clear Present for Nick Chan').click()
+  await button('Mark Nick Chan Present').waitFor()
+
+  await button('Sign out').click()
+  await page.waitForURL(origin + '/login')
+  assert.equal((await page.context().cookies()).some(c => c.name.startsWith('tava_demo')), false)
+  await page.goto(origin + '/overview')
+  await page.waitForURL(origin + '/login')
+  assert.deepEqual(errors, [])
+})

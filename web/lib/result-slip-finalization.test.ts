@@ -1,7 +1,6 @@
 import { beforeEach, expect, it, vi } from 'vitest'
 const mocks = vi.hoisted(() => ({ client: vi.fn(), admin: vi.fn(), flag: vi.fn() }))
 vi.mock('next/cache', () => ({ revalidatePath: vi.fn() }))
-vi.mock('@/lib/admin', () => ({ NRIC_RE: /unused/ }))
 vi.mock('@/lib/feature-flags', () => ({ isFeatureEnabled: mocks.flag }))
 vi.mock('@/lib/supabase/server', () => ({ createClient: mocks.client }))
 vi.mock('@/lib/supabase/admin', () => ({ createAdminClient: mocks.admin }))

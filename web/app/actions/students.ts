@@ -1,7 +1,10 @@
 'use server'
 
 import { revalidatePath } from 'next/cache'
-import { requireAdmin, NRIC_RE } from '@/lib/admin'
+import { requireAdmin } from '@/lib/admin'
+import { BULK_IMPORT_MAX_ROWS, IMPORT_LIMIT_MESSAGE } from '@/lib/csv'
+import { NRIC_RE } from '@/lib/privacy'
+import { isBirthDate, todayInTz } from '@/lib/date'
 import {
   acknowledgeStudentStorageCleanup,
   removeStudentPrivateFiles,
@@ -24,11 +27,32 @@ function isStudentInput(value: unknown): value is StudentInput {
       input[key] == null || typeof input[key] === 'string')
 }
 
-/**
- * Create one student with the PDPA consent attestation gate (s13–17).
- * Blocks if `consentAttested` is false; on success writes a granted
- * `consent_records` row tied to the current notice version.
- */
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
+const CREATE_UNCONFIRMED = 'Could not confirm creation. Check the student list before retrying.'
+const WITHDRAWAL_UNCONFIRMED = 'Could not confirm withdrawal. Check the consent history before retrying.'
+
+type StudentFields = ReturnType<typeof studentFields>
+
+function studentFields(input: StudentInput) {
+  return {
+    full_name: input.fullName.trim(),
+    date_of_birth: input.dateOfBirth?.trim() || null,
+    school: input.school?.trim() || null,
+    year_of_study: input.yearOfStudy?.trim() || null,
+    notes: input.notes?.trim() || null,
+  }
+}
+
+function confirmedStudentId(receipt: unknown, expected: StudentFields): string | null {
+  if (!receipt || typeof receipt !== 'object') return null
+  const row = receipt as Record<string, unknown>
+  if (typeof row.id !== 'string' || !UUID_RE.test(row.id)) return null
+  if (Object.entries(expected).some(([key, value]) => row[key] !== value)) return null
+  return row.id.toLowerCase()
+}
+
+const INVALID_BIRTH_DATE = 'Use a valid date of birth in YYYY-MM-DD format, no later than today.'
+
 export async function createStudent(
   input: StudentInput,
   consentAttested: boolean
@@ -49,15 +73,25 @@ export async function createStudent(
     return { error: 'Notes appear to contain an NRIC/FIN. Do not store national identifiers (PDPA).' }
   }
 
-  const { error } = await supabase.rpc('create_student_with_consent', {
-    p_full_name: fullName,
-    p_date_of_birth: input.dateOfBirth || null,
-    p_school: input.school?.trim() || null,
-    p_year_of_study: input.yearOfStudy?.trim() || null,
-    p_notes: input.notes?.trim() || null,
-    p_source_note: 'Admin attestation on create',
-  })
-  if (error) return { error: error.message }
+  const fields = studentFields(input)
+  if (fields.date_of_birth && !isBirthDate(fields.date_of_birth, todayInTz())) {
+    return { error: INVALID_BIRTH_DATE }
+  }
+  try {
+    const { data, error, status } = await supabase.rpc('create_student_with_consent', {
+      p_full_name: fields.full_name,
+      p_date_of_birth: fields.date_of_birth,
+      p_school: fields.school,
+      p_year_of_study: fields.year_of_study,
+      p_notes: fields.notes,
+      p_source_note: 'Admin attestation on create',
+    })
+    if (status === 0 || status >= 500) return { error: CREATE_UNCONFIRMED }
+    if (error) return { error: error.message || CREATE_UNCONFIRMED }
+    if (!confirmedStudentId(data, fields)) return { error: CREATE_UNCONFIRMED }
+  } catch {
+    return { error: CREATE_UNCONFIRMED }
+  }
 
   revalidatePath('/students')
   return { error: null }
@@ -69,13 +103,30 @@ export type BulkImportResult = {
   skipped: { row: number; reason: string }[]
 }
 
-/**
- * Bulk import students from parsed CSV rows. The same consent attestation
- * gate applies — the admin attests that consent was obtained offline for all
- * rows. One granted consent_records row is written per created student.
- */
-/** Hard cap so a compromised admin session cannot mass-create unbounded rows. */
-const BULK_IMPORT_MAX_ROWS = 500
+const IMPORT_BATCH_SIZE = 100
+
+async function importBatch(
+  supabase: Awaited<ReturnType<typeof requireAdmin>>['supabase'],
+  rows: StudentFields[],
+): Promise<unknown[]> {
+  try {
+    const { data, error } = await supabase.rpc('import_students_with_consent', { p_rows: rows })
+    if (!error && Array.isArray(data) && data.length === rows.length) return data
+  } catch {
+    // A lost response can follow a commit. Never repeat a creation automatically.
+  }
+  return []
+}
+
+function importError(receipt: unknown) {
+  if (!receipt || typeof receipt !== 'object' || !('error' in receipt)) return CREATE_UNCONFIRMED
+  switch (receipt.error) {
+    case 'invalid_date': return INVALID_BIRTH_DATE
+    case 'invalid_input': return 'Check the student details and correct invalid fields.'
+    case 'rejected': return 'The centre could not accept this row. Check the student details.'
+    default: return CREATE_UNCONFIRMED
+  }
+}
 
 export async function bulkImportStudents(
   rows: StudentInput[],
@@ -97,48 +148,43 @@ export async function bulkImportStudents(
   }
   if (rows.length > BULK_IMPORT_MAX_ROWS) {
     return {
-      error: `Import is limited to ${BULK_IMPORT_MAX_ROWS} students at a time. Split the file and try again.`,
+      error: IMPORT_LIMIT_MESSAGE,
       created: 0,
       skipped: [],
     }
   }
 
-  const skipped: { row: number; reason: string }[] = []
-  let created = 0
-
-  for (let i = 0; i < rows.length; i++) {
-    const r = rows[i]
-    if (!isStudentInput(r)) {
-      skipped.push({ row: i + 1, reason: 'Student fields must be text' })
+  const skipped: BulkImportResult['skipped'] = []
+  const pending: { row: number; fields: StudentFields }[] = []
+  const today = todayInTz()
+  for (const [index, input] of rows.entries()) {
+    const row = index + 1
+    if (!isStudentInput(input)) {
+      skipped.push({ row, reason: 'Student fields must be text' })
       continue
     }
-    const fullName = r.fullName?.trim()
-    if (!fullName) {
-      skipped.push({ row: i + 1, reason: 'Missing name' })
-      continue
-    }
-    if (r.notes && NRIC_RE.test(r.notes)) {
-      skipped.push({ row: i + 1, reason: 'Notes contain an NRIC/FIN' })
-      continue
-    }
-
-    const { error } = await supabase.rpc('create_student_with_consent', {
-      p_full_name: fullName,
-      p_date_of_birth: r.dateOfBirth || null,
-      p_school: r.school?.trim() || null,
-      p_year_of_study: r.yearOfStudy?.trim() || null,
-      p_notes: r.notes?.trim() || null,
-      p_source_note: 'bulk_import',
-    })
-    if (error) {
-      skipped.push({ row: i + 1, reason: error.message })
-      continue
-    }
-    created++
+    const fields = studentFields(input)
+    if (!fields.full_name) skipped.push({ row, reason: 'Missing name' })
+    else if (fields.notes && NRIC_RE.test(fields.notes)) skipped.push({ row, reason: 'Notes contain an NRIC/FIN' })
+    else if (fields.date_of_birth && !isBirthDate(fields.date_of_birth, today)) {
+      skipped.push({ row, reason: INVALID_BIRTH_DATE })
+    } else pending.push({ row, fields })
   }
 
+  const importedIds = new Set<string>()
+  for (let i = 0; i < pending.length; i += IMPORT_BATCH_SIZE) {
+    const batch = pending.slice(i, i + IMPORT_BATCH_SIZE)
+    const receipts = await importBatch(supabase, batch.map(item => item.fields))
+    for (const [index, { row, fields }] of batch.entries()) {
+      const id = confirmedStudentId(receipts[index], fields)
+      if (id && !importedIds.has(id)) importedIds.add(id)
+      else skipped.push({ row, reason: importError(receipts[index]) })
+    }
+  }
+  skipped.sort((a, b) => a.row - b.row)
+
   revalidatePath('/students')
-  return { error: null, created, skipped }
+  return { error: null, created: importedIds.size, skipped }
 }
 
 /**
@@ -151,13 +197,19 @@ export async function withdrawConsent(
   const { error: authErr, supabase } = await requireAdmin()
   if (authErr) return { error: authErr }
 
-  const { error } = await supabase.rpc('record_admin_consent', {
-    p_student_id: studentId,
-    p_consent_type: consentType,
-    p_status: 'withdrawn',
-    p_source_note: 'Admin withdrawal',
-  })
-  if (error) return { error: error.message }
+  try {
+    const { data, error, status } = await supabase.rpc('record_admin_consent', {
+      p_student_id: studentId,
+      p_consent_type: consentType,
+      p_status: 'withdrawn',
+      p_source_note: 'Admin withdrawal',
+    })
+    if (status === 0 || status >= 500) return { error: WITHDRAWAL_UNCONFIRMED }
+    if (error) return { error: error.message || WITHDRAWAL_UNCONFIRMED }
+    if (typeof data !== 'string' || !UUID_RE.test(data)) return { error: WITHDRAWAL_UNCONFIRMED }
+  } catch {
+    return { error: WITHDRAWAL_UNCONFIRMED }
+  }
 
   revalidatePath(`/students/${studentId}`)
   return { error: null }

@@ -2,7 +2,7 @@
 
 import { revalidatePath } from 'next/cache'
 import { claimResultSlipValidation } from '@/lib/result-slip-validation'
-import { NRIC_RE } from '@/lib/admin'
+import { NRIC_RE } from '@/lib/privacy'
 import { isFeatureEnabled } from '@/lib/feature-flags'
 import { createAdminClient } from '@/lib/supabase/admin'
 import { createClient } from '@/lib/supabase/server'

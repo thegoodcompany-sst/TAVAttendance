@@ -8,9 +8,11 @@ export function isDemoBrowser(): boolean {
   return document.cookie.split(';').some(part => part.trim().startsWith(`${DEMO_COOKIE}=`))
 }
 
-export function createClient() {
+type BrowserClient = Pick<ReturnType<typeof createBrowserClient>, 'auth' | 'storage'>
+
+export function createClient(): BrowserClient {
   // Demo mode: a stub with no network access (see lib/demo/browser-client.ts).
-  if (isDemoBrowser()) return createDemoBrowserClient() as unknown as ReturnType<typeof createBrowserClient>
+  if (isDemoBrowser()) return createDemoBrowserClient() as unknown as BrowserClient
   return createBrowserClient(
     process.env.NEXT_PUBLIC_SUPABASE_URL!,
     process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY!

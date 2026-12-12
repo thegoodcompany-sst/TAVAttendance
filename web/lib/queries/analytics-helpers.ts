@@ -1,5 +1,19 @@
 import { isTuitionDay, weekStartOf } from '../date'
 
+/** A PostgREST to-many count returns one aggregate row, including for zero matches. */
+export function embeddedCount(rows: Array<{ count: number }>): number {
+  const count = rows?.[0]?.count
+  if (!Number.isSafeInteger(count) || count < 0) throw new Error('Invalid attendance count')
+  return count
+}
+
+/** Anchor the whole chart to a single Singapore calendar date, even across midnight. */
+export function calendarWindow(today: string, days: number): string[] {
+  const end = Date.parse(`${today}T00:00:00Z`)
+  return Array.from({ length: days }, (_, index) =>
+    new Date(end - (days - 1 - index) * 86_400_000).toISOString().slice(0, 10))
+}
+
 /** Count attended statuses from a list of status strings. */
 export function countAttendanceStatuses(statuses: Array<string | null | undefined>): {
   present: number
@@ -22,10 +36,9 @@ export function filterDatesByTuitionDay(
   return dates.filter((date) => testMode || isTuitionDay(date))
 }
 
-/** Attendance percentage rounded to one decimal; zero total → 0 (not NaN/Infinity). */
 export function attendancePct(attended: number, total: number): number {
   if (total <= 0) return 0
-  return Math.round((attended / total) * 1000) / 10
+  return Math.round((attended * 1000) / total) / 10
 }
 
 /**
@@ -68,15 +81,19 @@ export function monthlyDropsFromBuckets(
 
 /** Aggregate attendance by Monday week start. Weeks with zero records are omitted. */
 export function weeklyAttendanceFromRecords(
-  records: Array<{ date: string; status: string }>,
+  records: Iterable<{ date: string; status: string } | { date: string; total: number; attended: number }>,
 ): Array<{ weekStart: string; attendancePct: number; totalRecords: number }> {
   const agg = new Map<string, { total: number; attended: number }>()
   for (const r of records) {
+    if ('total' in r && !r.total) continue
     const week = weekStartOf(r.date)
     const bucket = agg.get(week) ?? { total: 0, attended: 0 }
-    bucket.total++
-    if (r.status === 'present' || r.status === 'late') {
-      bucket.attended++
+    if ('total' in r) {
+      bucket.total += r.total
+      bucket.attended += r.attended
+    } else {
+      bucket.total++
+      if (r.status === 'present' || r.status === 'late') bucket.attended++
     }
     agg.set(week, bucket)
   }

@@ -1,48 +1,39 @@
 import { notFound } from 'next/navigation'
-import { createClient } from '@/lib/supabase/server'
+import { createClient, getVerifiedUser } from '@/lib/supabase/server'
 import { isSuperadmin } from '@/lib/superadmin'
-import { FlagsList, type FlagRow } from './flags-list'
+import { getFeatureFlagSettings } from '@/lib/queries/users'
+import { FlagsList } from './flags-list'
 import { PageHeader } from '@/components/dashboard/page-header'
+
+export const metadata = { title: 'Feature flags' }
 
 export default async function FeatureFlagsPage() {
   const supabase = await createClient()
-  const { error: authError } = await supabase.auth.getUser()
+  const { error: authError } = await getVerifiedUser(supabase)
   if (authError) throw authError
-
-  // Hide the route's existence from ordinary admins (the (admin) layout already
-  // guarantees user is a signed-in admin).
   if (!(await isSuperadmin(supabase))) notFound()
 
-  const { data, error: queryError } = await supabase
-    .from('feature_flags')
-    .select('key, enabled, description, updated_at')
-    .order('key', { ascending: true })
-  if (queryError) throw queryError
-
-  const flags = (data ?? []) as FlagRow[]
+  const flags = await getFeatureFlagSettings()
 
   return (
-    <div className="max-w-3xl mx-auto space-y-8">
+    <div className="page-stack max-w-4xl">
       <PageHeader
         title="Feature flags"
-        subtitle="Toggle in-progress features across iOS, Android, and web. Changes take effect on next load."
+        subtitle="Changes apply across iOS, Android and web the next time each app loads."
       />
-
-      <div className="bg-white rounded-2xl border border-border shadow-sm overflow-hidden">
-        <div className="px-6 py-4 border-b border-border flex items-center justify-between">
-          <h2 className="text-sm font-semibold text-foreground">Flags</h2>
-          <span className="text-xs text-muted-foreground bg-muted px-2 py-0.5 rounded-full">
-            {flags.length}
-          </span>
-        </div>
+      <section className="panel">
+        <header className="panel-head">
+          <h2 className="section-title">Centre-wide features</h2>
+          <p className="text-sm tabular-nums text-muted-foreground">
+            {flags.filter(flag => flag.enabled).length} of {flags.length} on
+          </p>
+        </header>
         {flags.length === 0 ? (
-          <div className="px-6 py-10 text-center text-sm text-muted-foreground">
-            No feature flags defined.
-          </div>
+          <p className="empty-state">No features are available to switch on.</p>
         ) : (
           <FlagsList flags={flags} />
         )}
-      </div>
+      </section>
     </div>
   )
 }

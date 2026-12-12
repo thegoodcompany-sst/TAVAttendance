@@ -1,170 +1,115 @@
-import { createClient } from '@/lib/supabase/server'
-import { InviteForm } from './invite-form'
-import { RemoveUserButton } from './remove-button'
-import { ManageChildren } from './manage-children'
+import { UserPlus } from 'lucide-react'
 import { PageHeader } from '@/components/dashboard/page-header'
-import { isSuperadmin } from '@/lib/superadmin'
 import { getAllStudents } from '@/lib/queries/students'
-import { cn } from '@/lib/utils'
+import { getParentStudentLinks, getTeamMembers } from '@/lib/queries/users'
+import { createClient, getVerifiedUser } from '@/lib/supabase/server'
+import { isSuperadmin } from '@/lib/superadmin'
+import { InviteForm } from './invite-form'
+import { ManageChildren } from './manage-children'
+import { RemoveUserButton } from './remove-button'
+
+export const metadata = { title: 'Users' }
 
 const ROLE_BADGE: Record<string, { label: string; className: string }> = {
-  admin: {
-    label: 'Admin',
-    className: 'bg-brand-soft text-brand border-[#C5D2EA]',
-  },
-  tutor: {
-    label: 'Tutor',
-    className: 'bg-emerald-50 text-emerald-700 border-emerald-200',
-  },
-  parent: {
-    label: 'Parent',
-    className: 'bg-slate-100 text-slate-600 border-slate-200',
-  },
-  arrival_station: {
-    label: 'Arrival station',
-    className: 'bg-amber-50 text-amber-800 border-amber-200',
-  },
+  admin: { label: 'Admin', className: 'bg-brand-soft text-brand' },
+  tutor: { label: 'Tutor', className: 'bg-emerald-50 text-emerald-800' },
+  parent: { label: 'Parent', className: 'bg-muted text-brand-ink' },
+  arrival_station: { label: 'Arrival station', className: 'bg-amber-50 text-amber-900' },
 }
 
-async function getTeamMembers() {
-  const supabase = await createClient()
-  const { data } = await supabase
-    .from('profiles')
-    .select('id, full_name, role, created_at')
-    .order('created_at', { ascending: false })
-  return data ?? []
-}
-
-async function getParentStudentLinks() {
-  const supabase = await createClient()
-  const { data } = await supabase.from('parent_student_links').select('parent_id, student_id')
-  return data ?? []
-}
+const joinedDate = new Intl.DateTimeFormat('en-SG', {
+  timeZone: 'Asia/Singapore', day: 'numeric', month: 'short', year: 'numeric',
+})
 
 export default async function UsersPage() {
   const supabase = await createClient()
-  const [members, students, links, superadmin] = await Promise.all([
+  const [members, students, links, superadmin, auth] = await Promise.all([
     getTeamMembers(),
     getAllStudents(),
     getParentStudentLinks(),
     isSuperadmin(supabase),
+    getVerifiedUser(supabase),
   ])
+  if (auth.error) throw auth.error
+
+  const roster = students.map(({ id, fullName }) => ({ id, fullName }))
+  const studentNames = new Map(roster.map(s => [s.id, s.fullName]))
+  const childrenByParent = new Map<string, string[]>()
+  for (const { parent_id, student_id } of links) {
+    if (!studentNames.has(student_id)) continue
+    const children = childrenByParent.get(parent_id) ?? []
+    children.push(student_id)
+    childrenByParent.set(parent_id, children)
+  }
 
   return (
-    <div className="max-w-5xl mx-auto space-y-6">
-      <PageHeader
-        title="Users"
-        subtitle="Invite staff and manage parent links"
-      />
-
-      {/* Draft layout: team table left, invite card right */}
-      <div className="grid grid-cols-1 lg:grid-cols-[minmax(0,1fr)_22rem] gap-4 items-start">
-        <div className="bg-white rounded-[1.25rem] shadow-card overflow-hidden">
-          <div className="flex items-center justify-between border-b border-border px-5 py-4">
-            <h2 className="font-display text-[1.1rem] font-semibold text-brand-ink">Team</h2>
-            <span className="text-xs text-muted-foreground bg-muted px-2.5 py-0.5 rounded-full font-medium">
-              {members.length}
-            </span>
-          </div>
-
+    <div className="page-stack">
+      <PageHeader title="Users" subtitle="Manage accounts and choose which students each parent can see.">
+        <a href="#invite" className="btn btn-primary lg:hidden">
+          <UserPlus size={17} aria-hidden="true" /> Invite user
+        </a>
+      </PageHeader>
+      <div className="grid items-start gap-5 lg:grid-cols-[minmax(0,1fr)_20rem] xl:grid-cols-[minmax(0,1fr)_23rem]">
+        <section className="panel">
+          <header className="panel-head">
+            <h2 className="section-title">Accounts</h2>
+            <span className="text-sm tabular-nums text-muted-foreground">{members.length} total</span>
+          </header>
           {members.length === 0 ? (
-            <div className="px-6 py-10 text-center text-sm text-muted-foreground">
-              No users yet. Send your first invite.
-            </div>
+            <p className="empty-state">No accounts yet. Send an invite to get started.</p>
           ) : (
-            <div className="overflow-x-auto">
-              <table className="w-full text-sm">
-                <thead>
-                  <tr>
-                    <th className="bg-muted/70 px-5 py-3 text-left text-[0.7rem] font-bold uppercase tracking-wide text-muted-foreground">
-                      Name
-                    </th>
-                    <th className="bg-muted/70 px-5 py-3 text-left text-[0.7rem] font-bold uppercase tracking-wide text-muted-foreground">
-                      Role
-                    </th>
-                    <th className="bg-muted/70 px-5 py-3 text-left text-[0.7rem] font-bold uppercase tracking-wide text-muted-foreground">
-                      Joined
-                    </th>
-                    <th className="bg-muted/70 px-5 py-3 text-right text-[0.7rem] font-bold uppercase tracking-wide text-muted-foreground">
-                      Actions
-                    </th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {members.map(member => {
-                    const badge = ROLE_BADGE[member.role] ?? {
-                      label: member.role,
-                      className: 'bg-slate-100 text-slate-600 border-slate-200',
-                    }
-                    const joinedAt = new Date(member.created_at).toLocaleDateString('en-SG', {
-                      timeZone: 'Asia/Singapore',
-                      day: 'numeric',
-                      month: 'short',
-                      year: 'numeric',
-                    })
-                    const linkedStudentIds = links
-                      .filter(l => l.parent_id === member.id)
-                      .map(l => l.student_id)
-                    const childNames = students
-                      .filter(s => linkedStudentIds.includes(s.id))
-                      .map(s => s.fullName)
-
-                    return (
-                      <tr key={member.id} className="border-t border-border hover:bg-muted/40 transition-colors">
-                        <td className="px-5 py-3 align-top">
-                          <p className="font-bold text-foreground">{member.full_name ?? '—'}</p>
-                          {member.role === 'parent' && (
-                            <div className="mt-1.5">
-                              {childNames.length > 0 && (
-                                <p className="text-xs text-muted-foreground mb-1">
-                                  {childNames.join(', ')}
-                                </p>
-                              )}
-                              <ManageChildren
-                                parentId={member.id}
-                                students={students}
-                                linkedStudentIds={linkedStudentIds}
-                              />
-                            </div>
-                          )}
-                        </td>
-                        <td className="px-5 py-3 align-top">
-                          <span
-                            className={cn(
-                              'inline-flex items-center rounded-full border px-2.5 py-0.5 text-[0.7rem] font-bold',
-                              badge.className,
-                            )}
-                          >
-                            {badge.label}
+            <ul className="divide-y divide-border">
+              {members.map(member => {
+                const badge = ROLE_BADGE[member.role]
+                const self = member.id === auth.data.user?.id
+                const name = member.full_name?.trim() || 'Unnamed account'
+                const linkedStudentIds = childrenByParent.get(member.id) ?? []
+                return (
+                  <li key={member.id} className="panel-body space-y-2 text-sm [overflow-wrap:anywhere]">
+                    <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1">
+                      <div className="min-w-0 flex-[1_1_12rem]">
+                        <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
+                          <h3 className="font-bold text-brand-ink">{name}{self && ' (you)'}</h3>
+                          <span className={`rounded-md px-2 py-0.5 text-xs font-semibold ${badge?.className ?? 'bg-muted'}`}>
+                            {badge?.label ?? member.role}
                           </span>
-                        </td>
-                        <td className="px-5 py-3 align-top text-muted-foreground text-xs">
-                          {joinedAt}
-                        </td>
-                        <td className="px-5 py-3 align-top text-right">
-                          <RemoveUserButton
-                            userId={member.id}
-                            name={member.full_name ?? 'this user'}
-                          />
-                        </td>
-                      </tr>
-                    )
-                  })}
-                </tbody>
-              </table>
-            </div>
+                        </div>
+                        <p className="mt-1 text-muted-foreground">
+                          Joined <time dateTime={member.created_at}>{joinedDate.format(new Date(member.created_at))}</time>
+                        </p>
+                      </div>
+                      {!self && (superadmin || member.role !== 'admin') && (
+                        <RemoveUserButton userId={member.id} name={name} />
+                      )}
+                    </div>
+                    {member.role === 'parent' && (
+                      <div className="rounded-xl bg-muted/60 px-3 py-1">
+                        <div className="pt-2">
+                          {linkedStudentIds.length
+                            ? linkedStudentIds.map(id => studentNames.get(id)).sort().join(', ')
+                            : 'No active students linked'}
+                        </div>
+                        <ManageChildren
+                          parentId={member.id}
+                          parentName={name}
+                          students={roster}
+                          linkedStudentIds={linkedStudentIds}
+                        />
+                      </div>
+                    )}
+                  </li>
+                )
+              })}
+            </ul>
           )}
-        </div>
+        </section>
 
-        <div className="bg-white rounded-[1.25rem] shadow-card p-5">
-          <h2 className="font-display text-[1.1rem] font-semibold text-brand-ink mb-0.5">
-            Invite user
-          </h2>
-          <p className="text-xs text-muted-foreground mb-4">
-            Sends a set-password email via Supabase Auth
-          </p>
+        <section id="invite" tabIndex={-1} className="panel scroll-mt-20">
+          <header className="panel-head">
+            <h2 className="section-title">Invite user</h2>
+          </header>
           <InviteForm canInviteAdmin={superadmin} />
-        </div>
+        </section>
       </div>
     </div>
   )

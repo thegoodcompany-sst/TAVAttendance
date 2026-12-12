@@ -1,69 +1,82 @@
 'use client'
 
-import { useState, useTransition } from 'react'
-import { NotebookPen, Loader2 } from 'lucide-react'
+import { useEffect, useRef, useState, useTransition } from 'react'
+import { NotebookPen } from 'lucide-react'
 import { updateSessionNote } from '@/app/actions/sessions'
 
-export function SessionNote({
-  sessionId,
-  note,
-}: {
+export function SessionNote({ sessionId, classTitle, note }: {
   sessionId: string
+  classTitle: string
   note: string | null
 }) {
-  const [editing, setEditing] = useState(false)
-  const [value, setValue] = useState(note ?? '')
+  const [draft, setDraft] = useState<{ original: string | null; text: string } | null>(null)
   const [error, setError] = useState<string | null>(null)
-  const [isPending, startTransition] = useTransition()
+  const [pending, start] = useTransition()
+  const trigger = useRef<HTMLButtonElement>(null)
+  const wasEditing = useRef(false)
+  const editing = draft !== null
 
-  const save = () => {
-    setError(null)
-    startTransition(async () => {
-      const { error } = await updateSessionNote(sessionId, value)
-      if (error) setError(error)
-      else setEditing(false)
-    })
-  }
+  useEffect(() => {
+    if (wasEditing.current && !editing) trigger.current?.focus()
+    wasEditing.current = editing
+  }, [editing])
 
-  if (!editing) {
+  if (!draft) {
+    const existing = Boolean(note?.trim())
+    const action = `${existing ? 'Edit' : 'Add'} note for ${classTitle}`
     return (
       <button
-        onClick={() => setEditing(true)}
-        className="mt-2 flex items-start gap-1.5 text-left text-xs text-muted-foreground hover:text-foreground transition-colors w-full"
+        type="button"
+        ref={trigger}
+        title={action}
+        onClick={() => { setError(null); setDraft({ original: note, text: note ?? '' }) }}
+        className={existing
+          ? 'col-span-full mx-4 mb-4 flex min-h-11 items-start gap-2 rounded-lg bg-slate-50 p-3 text-left text-sm hover:bg-brand-soft sm:mx-5'
+          : 'mr-2 inline-flex size-11 items-center justify-center rounded-lg text-muted-foreground hover:bg-brand-soft hover:text-brand sm:mr-3'}
       >
-        <NotebookPen size={13} className="flex-shrink-0 mt-0.5" />
-        <span className="min-w-0">{note?.trim() || 'Add a session note'}</span>
+        <NotebookPen size={18} className="shrink-0" aria-hidden="true" />
+        <span className="sr-only">{action}</span>
+        {existing && <span className="min-w-0 wrap-anywhere whitespace-pre-wrap">{note}</span>}
       </button>
     )
   }
 
+  const changed = note !== draft.original
   return (
-    <div className="mt-2 space-y-2">
-      <textarea
-        value={value}
-        onChange={e => setValue(e.target.value)}
-        rows={3}
-        autoFocus
-        placeholder="Session note…"
-        className="w-full text-xs rounded-lg border border-border bg-background p-2 outline-none focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/50"
-      />
-      <div className="flex items-center gap-3">
-        <button
-          onClick={save}
-          disabled={isPending}
-          className="inline-flex items-center gap-1 text-xs font-medium text-brand-ink hover:text-brand transition-colors disabled:opacity-50"
-        >
-          {isPending && <Loader2 size={12} className="animate-spin" />}
-          Save
-        </button>
-        <button
-          onClick={() => { setValue(note ?? ''); setEditing(false); setError(null) }}
-          className="text-xs text-muted-foreground hover:text-foreground"
-        >
-          Cancel
-        </button>
+    <form
+      className="col-span-full space-y-3 px-4 pb-4 sm:px-5"
+      onSubmit={event => {
+        event.preventDefault()
+        if (pending || changed) return
+        setError(null)
+        start(async () => {
+          try {
+            const result = await updateSessionNote(sessionId, draft.text)
+            if (!result.error) setDraft(null)
+            else setError(result.error)
+          } catch {
+            setError('Check your connection and try again.')
+          }
+        })
+      }}
+    >
+      <label className="block">
+        <span className="field-label">Session note <span className="sr-only">for {classTitle}</span></span>
+        <textarea
+          autoFocus
+          className="field"
+          rows={3}
+          value={draft.text}
+          disabled={pending}
+          onChange={event => setDraft({ ...draft, text: event.target.value })}
+        />
+      </label>
+      {changed && <p className="notice notice-warning" role="alert">This note changed while you were editing. Copy your draft, then cancel to see the latest note.</p>}
+      {error && <p className="notice notice-error" role="alert">{error}</p>}
+      <div className="flex flex-wrap gap-2">
+        <button className="btn btn-primary" disabled={pending || changed}>{pending ? 'Saving…' : 'Save note'}</button>
+        <button type="button" className="btn btn-secondary" disabled={pending} onClick={() => setDraft(null)}>Cancel</button>
       </div>
-      {error && <p className="text-xs text-destructive">{error}</p>}
-    </div>
+    </form>
   )
 }

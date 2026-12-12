@@ -1,71 +1,73 @@
 'use client'
 
 import { useState } from 'react'
-import { Button } from '@/components/ui/button'
+import { Trash2 } from 'lucide-react'
 import { wipeOperationalData } from '@/app/actions/wipe'
+import { useActionFeedback } from '@/components/use-action-feedback'
 
 const PHRASE = 'WIPE ALL DATA'
 
 export function WipeForm() {
   const [value, setValue] = useState('')
-  const [pending, setPending] = useState(false)
-  const [error, setError] = useState<string | null>(null)
   const [counts, setCounts] = useState<Record<string, number> | null>(null)
+  const { pending, error, run } = useActionFeedback(
+    'The wipe may have started. Check the records and private files before taking any further action.',
+  )
 
-  async function submit() {
-    setError(null)
-    setCounts(null)
-    setPending(true)
-    const res = await wipeOperationalData(value)
-    setPending(false)
-    if (res.error) {
-      setError(res.error)
-      return
-    }
-    setCounts(res.counts)
-    setValue('')
+  function submit() {
+    if (value !== PHRASE || counts) return
+    run(async () => {
+      setValue('')
+      const result = await wipeOperationalData(value)
+      // Storage cleanup can fail after the records have already been deleted.
+      setCounts(result.counts)
+      return result
+    })
   }
 
   return (
-    <div className="space-y-4">
-      <input
-        type="text"
-        value={value}
-        onChange={e => setValue(e.target.value)}
-        placeholder={PHRASE}
-        autoComplete="off"
-        spellCheck={false}
-        disabled={pending}
-        className="w-full rounded-lg border border-border bg-background px-3 py-2 text-sm font-mono outline-none focus-visible:border-destructive/50 focus-visible:ring-3 focus-visible:ring-destructive/20 disabled:opacity-50"
-        aria-label="Confirmation phrase"
-      />
-
-      <Button
-        variant="destructive"
-        size="lg"
-        disabled={value !== PHRASE || pending}
-        onClick={submit}
-      >
-        {pending ? 'Wiping…' : 'Wipe all data'}
-      </Button>
-
-      {error && (
-        <p className="text-sm text-destructive bg-destructive/5 border border-destructive/20 rounded-lg px-3 py-2">
-          {error}
-        </p>
+    <div className="panel-body space-y-4 text-sm [overflow-wrap:anywhere]">
+      {!counts && (
+        <>
+          <label htmlFor="confirmation" className="block leading-relaxed">
+            Type <code className="rounded bg-muted px-1.5 py-1 font-bold">{PHRASE}</code> to enable the wipe.
+          </label>
+          <div className="flex flex-wrap items-center gap-3">
+            <input
+              id="confirmation"
+              type="text"
+              value={value}
+              onChange={e => setValue(e.target.value)}
+              autoComplete="off"
+              spellCheck={false}
+              disabled={pending}
+              className="field max-w-sm font-mono"
+              aria-label="Confirmation phrase"
+            />
+            <button
+              type="button"
+              className="btn btn-danger"
+              disabled={value !== PHRASE || pending}
+              onClick={submit}
+            >
+              <Trash2 size={17} aria-hidden="true" />
+              {pending ? 'Wiping…' : 'Wipe all data'}
+            </button>
+          </div>
+        </>
       )}
-
+      {error && <p className="notice notice-error" role="alert">{error}</p>}
       {counts && (
-        <div className="rounded-lg border border-border bg-muted px-4 py-3">
-          <p className="text-sm font-medium text-foreground mb-2">Wipe complete. Rows deleted:</p>
-          <ul className="text-sm text-muted-foreground space-y-0.5">
+        <div role="status">
+          <h3 className="font-bold">{error ? 'Records deleted before cleanup failed' : 'Wipe complete'}</h3>
+          <dl className="mt-2 divide-y divide-border">
             {Object.entries(counts).map(([table, n]) => (
-              <li key={table} className="flex justify-between gap-4">
-                <code className="text-[13px]">{table}</code>
-                <span className="tabular-nums text-foreground">{n}</span>
-              </li>
+              <div key={table} className="flex justify-between gap-4 py-2">
+                <dt className="first-letter:uppercase">{table.replaceAll('_', ' ')}</dt>
+                <dd className="font-semibold tabular-nums">{n} deleted</dd>
+              </div>
             ))}
-          </ul>
+          </dl>
         </div>
       )}
     </div>

@@ -2,7 +2,7 @@
 
 import { useState, useTransition } from 'react'
 import { useRouter } from 'next/navigation'
-import { Award, Clock, Loader2, Check } from 'lucide-react'
+import { Check } from 'lucide-react'
 import { giveAward, type AwardType } from '@/app/actions/awards'
 import type { AwardCandidate, GivenAward } from '@/lib/queries/awards'
 
@@ -14,108 +14,132 @@ type Props = {
   given: GivenAward[]
 }
 
+const month = new Intl.DateTimeFormat('en-SG', { month: 'long', year: 'numeric', timeZone: 'UTC' })
+
+function monthLabel(period: string) {
+  return month.format(Date.parse(`${period}-01`))
+}
+
+function metrics(candidate: AwardCandidate, type: AwardType) {
+  const { totalSessions, attendancePct, lateCount } = candidate
+  const count = `${totalSessions} ${totalSessions === 1 ? 'session' : 'sessions'}`
+  return type === 'perfect_attendance'
+    ? `${attendancePct}% attended · ${count}`
+    : `${lateCount} late · ${count}`
+}
+
 export function AwardsClient({ period, periods, byAttendance, byPunctuality, given }: Props) {
   const router = useRouter()
-  const [error, setError] = useState<string | null>(null)
-  const [isPending, startTransition] = useTransition()
+  const [busy, startTransition] = useTransition()
+  const [row, setRow] = useState<string>()
+  const [error, setError] = useState<string>()
+  const [success, setSuccess] = useState<string>()
+  const awarded = new Set(given.map(g => `${g.awardType}:${g.studentId}`))
+  const categories = [
+    { title: 'Perfect attendance', type: 'perfect_attendance', rows: byAttendance },
+    { title: 'Punctuality', type: 'punctuality', rows: byPunctuality },
+  ] as const
 
-  const hasAward = (studentId: string, type: AwardType) =>
-    given.some(g => g.studentId === studentId && g.awardType === type)
+  function changePeriod(next: string) {
+    setError(undefined)
+    setRow(undefined)
+    setSuccess(undefined)
+    startTransition(() => router.push(`/awards?period=${next}`, { scroll: false }))
+  }
 
-  const handleGive = (studentId: string, type: AwardType) => {
-    setError(null)
+  function give(candidate: AwardCandidate, type: AwardType, title: string) {
+    setRow(`${type}:${candidate.studentId}`)
+    setError(undefined)
+    setSuccess(undefined)
     startTransition(async () => {
-      const { error } = await giveAward(studentId, type, period)
-      if (error) setError(error)
-      else router.refresh()
+      try {
+        const result = await giveAward(candidate.studentId, type, period)
+        if (result.error) setError(result.error)
+        else setSuccess(`${title} awarded to ${candidate.studentName} for ${monthLabel(period)}.`)
+      } catch {
+        setError('Could not confirm this award. Refresh to check before trying again.')
+      }
     })
   }
 
-  const column = (
-    title: string,
-    Icon: typeof Award,
-    type: AwardType,
-    rows: AwardCandidate[],
-    metric: (c: AwardCandidate) => string,
-  ) => (
-    <div className="flex-1 bg-white rounded-3xl p-6 shadow-card min-w-0">
-      <div className="flex items-center gap-2 mb-4">
-        <Icon size={18} className="text-brand-ink" />
-        <h2 className="font-display text-lg font-semibold">{title}</h2>
-      </div>
-      {rows.length === 0 ? (
-        <p className="text-sm text-muted-foreground text-center py-8">No candidates yet.</p>
-      ) : (
-        <div className="space-y-1">
-          {rows.map(c => {
-            const done = hasAward(c.studentId, type)
-            return (
-              <div key={c.studentId} className="flex items-center gap-3 px-3 py-2 rounded-2xl hover:bg-muted/50 transition-colors">
-                <div className="flex-1 min-w-0">
-                  <p className="text-sm font-medium truncate">{c.studentName}</p>
-                  <p className="text-xs text-muted-foreground tabular-nums">{metric(c)}</p>
-                </div>
-                {done ? (
-                  <span className="inline-flex items-center gap-1 text-xs font-medium text-emerald-600">
-                    <Check size={13} /> Awarded
-                  </span>
-                ) : (
-                  <button
-                    onClick={() => handleGive(c.studentId, type)}
-                    disabled={isPending}
-                    className="text-xs font-medium text-brand-ink bg-brand-soft hover:bg-brand-soft/70 rounded-full px-3 py-1 transition-colors disabled:opacity-50"
-                  >
-                    Give
-                  </button>
-                )}
-              </div>
-            )
-          })}
-        </div>
-      )}
-    </div>
-  )
-
   return (
     <>
-      <div className="flex items-center justify-between gap-3 flex-wrap">
-        <label className="text-sm text-muted-foreground flex items-center gap-2">
-          Period
-          <select
-            value={period}
-            onChange={e => router.push(`/awards?period=${e.target.value}`)}
-            className="text-sm rounded-lg border border-border bg-background px-2.5 py-1.5 outline-none focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/50"
-          >
-            {periods.map(p => (
-              <option key={p} value={p}>{p}</option>
-            ))}
+      <div className="panel panel-body flex flex-wrap items-center gap-x-6 gap-y-3">
+        <div className="min-w-0 grow basis-48">
+          <label className="field-label" htmlFor="award-period">Award month</label>
+          <select id="award-period" className="field" disabled={busy} value={period} onChange={e => changePeriod(e.target.value)}>
+            {periods.map(p => <option key={p} value={p}>{monthLabel(p)}</option>)}
           </select>
-        </label>
-        {isPending && <Loader2 size={16} className="animate-spin text-muted-foreground" />}
+        </div>
+        <p className="min-w-0 grow-3 basis-80 text-sm text-muted-foreground">
+          The month sets where awards are recorded. Rankings use all-time attendance and show up to 10 students per award.
+        </p>
+        <span className="sr-only" role="status">{busy && !row ? 'Loading awards' : success}</span>
       </div>
 
-      {error && <p className="text-sm text-destructive">{error}</p>}
-
-      <div className="flex flex-col lg:flex-row gap-6">
-        {column('Perfect attendance', Award, 'perfect_attendance', byAttendance, c => `${c.attendancePct}% · ${c.totalSessions} sessions`)}
-        {column('Punctuality', Clock, 'punctuality', byPunctuality, c => `${c.lateCount} late · ${c.totalSessions} sessions`)}
+      <div className="grid items-start gap-5 lg:grid-cols-2">
+        {categories.map(({ title, type, rows }) => (
+          <section key={type} className="panel">
+            <div className="panel-head">
+              <h2 className="section-title">{title}</h2>
+              <span className="text-sm text-muted-foreground">{type === 'perfect_attendance' ? 'Highest rate first' : 'Fewest late arrivals first'}</span>
+            </div>
+            {rows.length === 0 ? <p className="empty-state">No students have attendance records yet.</p> : (
+              <ol className="divide-y divide-border">
+                {rows.map(candidate => {
+                  const key = `${type}:${candidate.studentId}`
+                  const active = row === key
+                  return (
+                    <li key={key} className="px-4 py-3 sm:px-5">
+                      <div className="flex flex-wrap items-center justify-between gap-3">
+                        <div className="min-w-0 flex-1 basis-32">
+                          <p className="text-sm font-semibold [overflow-wrap:anywhere]">{candidate.studentName}</p>
+                          <p className="mt-0.5 text-xs text-muted-foreground tabular-nums">{metrics(candidate, type)}</p>
+                        </div>
+                        {awarded.has(key) ? (
+                          <span className="inline-flex min-h-11 items-center gap-1.5 text-sm font-semibold text-emerald-800">
+                            <Check aria-hidden size={16} /> Awarded
+                          </span>
+                        ) : (
+                          <button
+                            type="button"
+                            onClick={() => give(candidate, type, title)}
+                            disabled={busy}
+                            aria-label={`Give award for ${title.toLowerCase()} to ${candidate.studentName} for ${monthLabel(period)}`}
+                            className="btn btn-secondary text-brand"
+                          >
+                            {active && busy ? 'Saving…' : 'Give award'}
+                          </button>
+                        )}
+                      </div>
+                      {active && error && <p role="alert" className="notice notice-error mt-2 [overflow-wrap:anywhere]">{error}</p>}
+                    </li>
+                  )
+                })}
+              </ol>
+            )}
+          </section>
+        ))}
       </div>
 
-      <div className="bg-white rounded-3xl p-6 shadow-card">
-        <h2 className="font-display text-lg font-semibold mb-4">Awarded this period</h2>
+      <section className="panel">
+        <div className="panel-head">
+          <h2 className="section-title">Awards for {monthLabel(period)}</h2>
+          <span className="text-sm text-muted-foreground tabular-nums">{given.length} awarded</span>
+        </div>
         {given.length === 0 ? (
-          <p className="text-sm text-muted-foreground text-center py-6">No awards given for {period} yet.</p>
+          <p className="empty-state">No awards recorded for this month yet.</p>
         ) : (
-          <div className="space-y-1">
+          <ul className="divide-y divide-border text-sm">
             {given.map(g => (
-              <div key={g.id} className="flex items-center gap-3 px-3 py-2 rounded-2xl">
-                <span className="flex-1 min-w-0 text-sm font-medium truncate">{g.studentName}</span>
-                <span className="text-xs text-muted-foreground">{g.awardType.replace(/_/g, ' ')}</span>
-              </div>
+              <li key={g.id} className="flex flex-wrap items-center justify-between gap-x-4 gap-y-1 px-4 py-3 sm:px-5">
+                <span className="min-w-0 font-semibold [overflow-wrap:anywhere]">{g.studentName}</span>
+                <span className="text-muted-foreground first-letter:uppercase [overflow-wrap:anywhere]">{g.awardType.replaceAll('_', ' ')}</span>
+              </li>
             ))}
-          </div>
+          </ul>
         )}
-      </div>
+      </section>
     </>
   )
 }

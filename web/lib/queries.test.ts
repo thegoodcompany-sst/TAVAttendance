@@ -78,6 +78,7 @@ describe('zero-denominator percentage', () => {
     expect(attendancePct(0, 0)).toBe(0)
     expect(attendancePct(3, 0)).toBe(0)
     expect(attendancePct(1, 2)).toBe(50)
+    expect(attendancePct(201, 400)).toBe(50.3)
   })
 })
 

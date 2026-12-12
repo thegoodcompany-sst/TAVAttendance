@@ -1,29 +1,25 @@
-export function todayInTz(tz = 'Asia/Singapore'): string {
-  return new Intl.DateTimeFormat('en-CA', {
-    timeZone: tz,
-    year: 'numeric',
-    month: '2-digit',
-    day: '2-digit',
-  }).format(new Date())
+const centreDate = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Singapore' })
+const registerDate = new Intl.DateTimeFormat('en-SG', {
+  timeZone: 'Asia/Singapore', weekday: 'long', day: 'numeric', month: 'long', year: 'numeric',
+})
+
+export function formatRegisterDate(date: string) {
+  return registerDate.format(new Date(date))
 }
 
-/**
- * Returns the calendar date `offsetDays` days before today in the given
- * timezone, as an ISO date string (YYYY-MM-DD).  Negative values are in
- * the past; 0 is today.  All arithmetic is done in calendar space so the
- * result is never off by a day near midnight regardless of the server's
- * local timezone.
- */
-export function dateOffsetInTz(offsetDays: number, tz = 'Asia/Singapore'): string {
-  // Derive "today" as a UTC midnight for the calendar date in the target tz.
-  const todayStr = new Intl.DateTimeFormat('en-CA', {
-    timeZone: tz,
-    year: 'numeric',
-    month: '2-digit',
-    day: '2-digit',
-  }).format(new Date())
-  // Parse as UTC midnight so Date arithmetic stays in whole days.
-  const base = new Date(`${todayStr}T00:00:00Z`)
+export function todayInTz(tz = 'Asia/Singapore'): string {
+  const formatter = tz === 'Asia/Singapore' ? centreDate : new Intl.DateTimeFormat('en-CA', { timeZone: tz })
+  return formatter.format(new Date())
+}
+
+export function isBirthDate(value: string, today: string) {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(value) || value.startsWith('0000') || value > today) return false
+  const parsed = new Date(`${value}T00:00:00Z`)
+  return Number.isFinite(parsed.getTime()) && parsed.toISOString().slice(0, 10) === value
+}
+
+export function addDays(date: string, offsetDays: number): string {
+  const base = new Date(`${date}T00:00:00Z`)
   base.setUTCDate(base.getUTCDate() + offsetDays)
   return base.toISOString().slice(0, 10)
 }

@@ -1,220 +1,197 @@
 'use client'
 
-import { useMemo, useState, useTransition } from 'react'
-import { useRouter } from 'next/navigation'
-import { Check, Clock3, FileText, Search, UserX, X } from 'lucide-react'
-import { clearAttendance, endClass, markAttendance, markRemainingAbsent, saveMobileSessionNote } from '@/app/actions/mobile'
-import { rosterStatusLabel, type AttendanceStatus } from '@/lib/status'
+import { updateSessionNote } from '@/app/actions/sessions'
+import { useState } from 'react'
+import { FileText, LockKeyhole } from 'lucide-react'
+import { clearAttendance, endClass, markAttendance, markRemainingAbsent } from '@/app/actions/mobile'
 import type { MobileRosterEntry } from '@/lib/mobile-queries'
+import { rosterStatusLabel, type AttendanceStatus } from '@/lib/status'
+import { ActionDialog } from '@/components/action-dialog'
+import { MarkLabel, RollCallList, useRegisterActions } from './roll-call'
 
-const statuses: { value: Exclude<AttendanceStatus, null>; short: string; label: string; className: string }[] = [
-  { value: 'present', short: 'P', label: 'Present', className: 'border-emerald-200 bg-emerald-50 text-emerald-700 data-[selected=true]:border-emerald-600 data-[selected=true]:bg-emerald-600 data-[selected=true]:text-white' },
-  { value: 'late', short: 'L', label: 'Late', className: 'border-amber-200 bg-amber-50 text-amber-700 data-[selected=true]:border-amber-500 data-[selected=true]:bg-amber-500 data-[selected=true]:text-brand-ink' },
-  { value: 'absent', short: 'A', label: 'Absent', className: 'border-red-200 bg-red-50 text-red-700 data-[selected=true]:border-red-600 data-[selected=true]:bg-red-600 data-[selected=true]:text-white' },
-]
-
-function markedTime(value: string | null) {
-  if (!value) return null
-  return new Intl.DateTimeFormat('en-SG', { timeZone: 'Asia/Singapore', hour: 'numeric', minute: '2-digit' }).format(new Date(value))
+const choices = {
+  present: 'border-emerald-200 text-emerald-800 aria-[pressed=false]:hover:bg-emerald-50 aria-pressed:border-emerald-700 aria-pressed:bg-emerald-700 aria-pressed:text-white',
+  late: 'border-amber-300 text-amber-800 aria-[pressed=false]:hover:bg-amber-50 aria-pressed:border-accent-marigold aria-pressed:bg-accent-marigold aria-pressed:text-brand-ink',
+  absent: 'border-rose-200 text-rose-700 aria-[pressed=false]:hover:bg-rose-50 aria-pressed:border-rose-700 aria-pressed:bg-rose-700 aria-pressed:text-white',
 }
 
-export function RosterClient({ sessionId, initialRoster, initialNotes, readOnly, notesEnabled }: { sessionId: string; initialRoster: MobileRosterEntry[]; initialNotes: string; readOnly: boolean; notesEnabled: boolean }) {
-  const router = useRouter()
-  const [roster, setRoster] = useState(initialRoster)
-  const [query, setQuery] = useState('')
-  const [notes, setNotes] = useState(initialNotes)
+type RegisterProps = {
+  sessionId: string
+  roster: MobileRosterEntry[]
+  initialNotes: string | null
+  readOnlyReason: string | null
+}
+
+export function RosterClient({ sessionId, roster, initialNotes, readOnlyReason }: RegisterProps) {
+  const { feedback, busy, run } = useRegisterActions()
+  const [absenceFor, setAbsenceFor] = useState<string | null>(null)
   const [showNotes, setShowNotes] = useState(false)
-  const [absentChoiceFor, setAbsentChoiceFor] = useState<string | null>(null)
-  const [error, setError] = useState<string | null>(null)
-  const [busyIds, setBusyIds] = useState<Set<string>>(new Set())
-  const [isPending, startTransition] = useTransition()
+  const [draft, setDraft] = useState<string | null>(null)
+  const [confirm, setConfirm] = useState<'rest' | 'end' | null>(null)
   const unmarked = roster.filter(entry => !entry.status)
-  const filtered = useMemo(() => roster.filter(entry => entry.fullName.toLowerCase().includes(query.toLowerCase())), [roster, query])
+  const student = absenceFor && roster.find(entry => entry.studentId === absenceFor)
+  const locked = Boolean(readOnlyReason || feedback.rest?.saving || feedback.end?.saving)
 
-  function applyMark(
-    entry: MobileRosterEntry,
-    status: Exclude<AttendanceStatus, null> | null,
-    absenceInformed: boolean | null = null,
-  ) {
-    if (readOnly) return
-    const previous = entry.status
-    const previousMarkedAt = entry.markedAt
-    const previousInformed = entry.absenceInformed
-    setError(null)
-    setAbsentChoiceFor(null)
-    setRoster(current => current.map(row => row.studentId === entry.studentId ? {
-      ...row,
-      status,
-      absenceInformed: status === 'absent' ? absenceInformed : null,
-      markedAt: status ? new Date().toISOString() : null,
-    } : row))
-    setBusyIds(current => new Set(current).add(entry.studentId))
-    startTransition(async () => {
-      const result = status
-        ? await markAttendance(sessionId, entry.studentId, status, absenceInformed)
-        : await clearAttendance(sessionId, entry.studentId)
-      setBusyIds(current => { const next = new Set(current); next.delete(entry.studentId); return next })
-      if (result.error) {
-        setRoster(current => current.map(row => row.studentId === entry.studentId ? {
-          ...row,
-          status: previous,
-          absenceInformed: previousInformed,
-          markedAt: previousMarkedAt,
-        } : row))
-        setError(result.error)
-      }
-    })
-  }
-
-  function updateStatus(entry: MobileRosterEntry, status: Exclude<AttendanceStatus, null>) {
-    if (readOnly) return
-    if (status === 'absent') {
-      // Already absent with a known flag → tapping A clears (same toggle as P/L).
-      if (entry.status === 'absent') {
-        applyMark(entry, null)
-        return
-      }
-      setAbsentChoiceFor(entry.studentId)
+  function mark(entry: MobileRosterEntry, status: AttendanceStatus, informed: boolean | null = null) {
+    if (locked) return
+    if (status === 'absent' && informed === null) {
+      setAbsenceFor(entry.studentId)
       return
     }
-    const nextStatus = entry.status === status ? null : status
-    applyMark(entry, nextStatus)
+    setAbsenceFor(null)
+    run(entry.studentId, status ? `Saving · ${rosterStatusLabel(status, informed)}…` : 'Clearing mark…', () =>
+      status
+        ? markAttendance(sessionId, entry.studentId, status, entry.markedAt, informed)
+        : clearAttendance(sessionId, entry.studentId, entry.markedAt)
+    )
   }
 
-  function markRest() {
-    if (readOnly) return
-    if (!window.confirm(`Mark ${unmarked.length} remaining student${unmarked.length === 1 ? '' : 's'} Absent (no notice)? Bulk end-of-class marking means nobody told us in advance.`)) return
-    const ids = unmarked.map(entry => entry.studentId)
-    const now = new Date().toISOString()
-    setRoster(current => current.map(row => ids.includes(row.studentId) ? {
-      ...row,
-      status: 'absent',
-      absenceInformed: false,
-      markedAt: now,
-    } : row))
-    startTransition(async () => {
-      const result = await markRemainingAbsent(sessionId, ids)
-      if (result.error) setError(result.error)
-    })
-  }
-
-  function toggleEnded() {
-    if (readOnly || !window.confirm('End class? Attendance changes will be permanently locked.')) return
-    startTransition(async () => {
-      const result = await endClass(sessionId)
-      if (result.error) setError(result.error)
-      else router.refresh()
-    })
+  function finish() {
+    if (locked || busy) return
+    setConfirm(null)
+    if (confirm === 'rest') {
+      run('rest', 'Marking absences…', () => markRemainingAbsent(sessionId, unmarked.map(entry => entry.studentId)))
+    } else if (confirm === 'end') {
+      run('end', 'Ending class…', () => endClass(sessionId))
+    }
   }
 
   function saveNotes() {
-    if (!notesEnabled || readOnly) return
-    startTransition(async () => {
-      const result = await saveMobileSessionNote(sessionId, notes)
-      if (result.error) setError(result.error)
-      else setShowNotes(false)
+    if (locked || initialNotes === null) return
+    run('notes', 'Saving notes…', () => updateSessionNote(sessionId, draft ?? initialNotes), () => {
+      setDraft(null)
+      setShowNotes(false)
     })
   }
 
-  const counts = Object.fromEntries(statuses.map(status => [status.value, roster.filter(row => row.status === status.value).length]))
-  const choiceEntry = absentChoiceFor ? roster.find(row => row.studentId === absentChoiceFor) : null
-
   return (
     <div className="space-y-4">
-      <div className="grid grid-cols-4 overflow-hidden rounded-2xl border border-brand/10 bg-white shadow-card">
-        {statuses.map(status => <div key={status.value} className="border-r border-brand/8 px-1 py-3 text-center last:border-0"><p className="font-mono text-xl font-black text-brand-ink">{counts[status.value]}</p><p className="text-[9px] font-black uppercase tracking-wide text-muted-foreground">{status.label}</p></div>)}
-        <div className="px-1 py-3 text-center"><p className="font-mono text-xl font-black text-brand-ink">{unmarked.length}</p><p className="text-[9px] font-black uppercase tracking-wide text-muted-foreground">Not here yet</p></div>
+      <div className="flex flex-wrap items-center justify-between gap-2 text-sm text-muted-foreground">
+        {readOnlyReason ? (
+          <p className="flex flex-1 items-center gap-2"><LockKeyhole size={16} aria-hidden className="shrink-0" />{readOnlyReason}</p>
+        ) : roster.length > 0 && <p className="flex-1">Tap a selected mark again to clear it.</p>}
+        {initialNotes !== null && (
+          <button
+            type="button"
+            className="btn btn-secondary"
+            aria-expanded={showNotes}
+            aria-controls="session-notes"
+            disabled={Boolean(feedback.notes?.saving)}
+            onClick={() => setShowNotes(!showNotes)}
+          >
+            <FileText size={16} aria-hidden /> Notes{draft !== null && !readOnlyReason && ' (draft)'}
+          </button>
+        )}
       </div>
 
-      <div className="flex gap-2">
-        <label className="flex min-h-12 flex-1 items-center gap-2 rounded-2xl border border-brand/10 bg-white px-3 shadow-card focus-within:ring-2 focus-within:ring-brand/20">
-          <Search size={18} className="text-brand/50" />
-          <input value={query} onChange={event => setQuery(event.target.value)} placeholder="Find a student" className="min-w-0 flex-1 bg-transparent text-base outline-none placeholder:text-muted-foreground" />
-          {query && <button onClick={() => setQuery('')} aria-label="Clear search"><X size={17} /></button>}
-        </label>
-        {notesEnabled && <button type="button" onClick={() => setShowNotes(true)} aria-label="Session notes" className="grid h-12 w-12 place-items-center rounded-2xl border border-brand/10 bg-white text-brand shadow-card"><FileText size={19} /></button>}
-      </div>
+      {initialNotes !== null && showNotes && (
+        <section id="session-notes" className="panel panel-body space-y-3">
+          <h2 className="section-title">Session notes</h2>
+          {readOnlyReason ? (
+            <p className="whitespace-pre-wrap text-sm">{initialNotes || 'No notes for this session.'}</p>
+          ) : (
+            <>
+              <label className="block">
+                <span className="field-label">Staff only. Leave out NRIC and FIN numbers.</span>
+                <textarea
+                  className="field"
+                  rows={4}
+                  value={draft ?? initialNotes}
+                  disabled={locked || Boolean(feedback.notes?.saving)}
+                  onChange={event => setDraft(event.target.value)}
+                />
+              </label>
+              {feedback.notes?.error && <p role="alert" className="notice notice-error">{feedback.notes.error}</p>}
+              <button type="button" className="btn btn-primary" disabled={busy} onClick={saveNotes}>
+                {feedback.notes?.saving ?? 'Save notes'}
+              </button>
+            </>
+          )}
+        </section>
+      )}
 
-      {error && <p role="alert" className="rounded-xl border border-red-200 bg-red-50 px-3 py-2 text-sm text-red-700">{error}</p>}
-      {readOnly && <div className="rounded-2xl border border-slate-200 bg-slate-100 px-4 py-3 text-sm font-bold text-slate-700">This register is read-only. Historical or ended sessions cannot use today&apos;s attendance controls.</div>}
-
-      <div className="space-y-2.5">
-        {filtered.map(entry => (
-          <article key={entry.studentId} className="rounded-[1.4rem] border border-brand/10 bg-white p-4 shadow-card">
-            <div className="mb-3 flex items-center justify-between gap-3">
-              <div className="min-w-0">
-                <h2 className="truncate text-base font-black text-brand-ink">{entry.fullName}</h2>
-                <p className="flex h-4 items-center gap-1 text-[11px] font-bold text-muted-foreground">
-                  {busyIds.has(entry.studentId)
-                    ? <><Clock3 size={11} /> Saving…</>
-                    : markedTime(entry.markedAt)
-                      ? `Marked ${markedTime(entry.markedAt)}${entry.status === 'absent' ? ` · ${rosterStatusLabel('absent', entry.absenceInformed)}` : ''}`
-                      : 'Not marked yet'}
-                </p>
+      {roster.length === 0 ? (
+        <p className="panel empty-state">No students are enrolled for this session.</p>
+      ) : (
+        <RollCallList entries={roster} feedback={feedback}>
+          {entry => (
+            <div className={`grid items-center gap-2.5 p-3.5 sm:gap-4 sm:px-5 ${readOnlyReason ? '' : 'sm:grid-cols-2'}`}>
+              <div className={readOnlyReason ? 'min-w-0 sm:flex sm:flex-wrap sm:justify-between sm:gap-3' : 'min-w-0'}>
+                <h2 className="font-bold leading-snug text-brand-ink">{entry.fullName}</h2>
+                <MarkLabel entry={entry} saving={feedback[entry.studentId]?.saving ?? (!entry.status ? feedback.rest?.saving : undefined)} />
               </div>
-              {entry.status && <Check size={18} className="text-emerald-600" />}
+              {!readOnlyReason && (
+                <div className="grid grid-cols-3 gap-1.5" role="group" aria-label={`Attendance for ${entry.fullName}`}>
+                  {(['present', 'late', 'absent'] as const).map(status => {
+                    const active = entry.status === status
+                    const label = rosterStatusLabel(status)
+                    return (
+                      <button
+                        key={status}
+                        type="button"
+                        aria-pressed={active}
+                        aria-label={active ? `Clear ${label} for ${entry.fullName}` : `Mark ${entry.fullName} ${label}`}
+                        disabled={locked || Boolean(feedback[entry.studentId]?.saving)}
+                        onClick={() => mark(entry, active ? null : status)}
+                        className={`min-h-11 rounded-lg border px-1 py-2 text-sm font-bold disabled:opacity-60 ${choices[status]}`}
+                      >
+                        {label}
+                      </button>
+                    )
+                  })}
+                </div>
+              )}
             </div>
-            <div className="grid grid-cols-3 gap-2">
-              {statuses.map(status => (
-                <button
-                  key={status.value}
-                  type="button"
-                  title={status.label}
-                  aria-label={`Mark ${entry.fullName} ${status.label}`}
-                  data-selected={entry.status === status.value}
-                  disabled={readOnly || busyIds.has(entry.studentId)}
-                  onClick={() => updateStatus(entry, status.value)}
-                  className={`min-h-11 rounded-xl border text-sm font-black transition-transform active:scale-95 disabled:opacity-55 ${status.className}`}
-                >{status.short}</button>
-              ))}
-            </div>
-          </article>
-        ))}
-      </div>
+          )}
+        </RollCallList>
+      )}
 
-      {!readOnly && unmarked.length > 0 && <button type="button" onClick={markRest} disabled={isPending} className="flex min-h-12 w-full items-center justify-center gap-2 rounded-2xl border border-red-200 bg-red-50 text-sm font-black text-red-700"><UserX size={18} /> Mark {unmarked.length} remaining absent</button>}
-      {!readOnly && <button type="button" onClick={toggleEnded} disabled={isPending} className="min-h-12 w-full rounded-2xl border border-slate-200 bg-white text-sm font-black text-slate-700">{isPending ? 'Working…' : 'End class'}</button>}
-
-      {choiceEntry && (
-        <div
-          className="fixed inset-0 z-50 flex items-end bg-brand/35 p-3 backdrop-blur-sm"
-          onMouseDown={event => { if (event.target === event.currentTarget) setAbsentChoiceFor(null) }}
-        >
-          <div className="mx-auto w-full max-w-lg rounded-[2rem] bg-white p-5 shadow-2xl">
-            <div className="mb-2 flex items-center justify-between">
-              <h2 className="font-display text-2xl font-semibold text-brand-ink">Mark as Absent?</h2>
-              <button onClick={() => setAbsentChoiceFor(null)} className="grid h-10 w-10 place-items-center rounded-full bg-muted" aria-label="Cancel"><X size={19} /></button>
-            </div>
-            <p className="mb-4 text-sm text-muted-foreground">
-              Informed only records whether the family told us in advance — it does not change the attendance percentage.
-            </p>
-            <div className="space-y-2">
-              <button
-                type="button"
-                onClick={() => applyMark(choiceEntry, 'absent', true)}
-                className="min-h-12 w-full rounded-2xl border border-red-200 bg-red-50 text-sm font-black text-red-700"
-              >
-                Absent (informed)
+      {!readOnlyReason && (
+        <div className="space-y-3">
+          {(feedback.end?.error || feedback.rest?.error) && (
+            <p role="alert" className="notice notice-error">{feedback.end?.error || feedback.rest?.error}</p>
+          )}
+          <div className="flex flex-col gap-2 sm:flex-row sm:justify-end">
+            {unmarked.length > 0 && (
+              <button type="button" className="btn btn-secondary" disabled={busy} onClick={() => setConfirm('rest')}>
+                {feedback.rest?.saving ?? `Mark remaining absent (${unmarked.length})`}
               </button>
-              <button
-                type="button"
-                onClick={() => applyMark(choiceEntry, 'absent', false)}
-                className="min-h-12 w-full rounded-2xl border border-red-200 bg-red-50 text-sm font-black text-red-700"
-              >
-                Absent (no notice)
-              </button>
-            </div>
+            )}
+            <button type="button" className="btn btn-primary" disabled={busy} onClick={() => setConfirm('end')}>
+              {feedback.end?.saving ?? 'End class'}
+            </button>
           </div>
         </div>
       )}
 
-      {notesEnabled && showNotes && <div className="fixed inset-0 z-50 flex items-end bg-brand/35 p-3 backdrop-blur-sm" onMouseDown={event => { if (event.target === event.currentTarget) setShowNotes(false) }}>
-        <div className="mx-auto w-full max-w-lg rounded-[2rem] bg-white p-5 shadow-2xl">
-          <div className="mb-4 flex items-center justify-between"><h2 className="font-display text-2xl font-semibold text-brand-ink">Session notes</h2><button onClick={() => setShowNotes(false)} className="grid h-10 w-10 place-items-center rounded-full bg-muted"><X size={19} /></button></div>
-          <textarea value={notes} onChange={event => setNotes(event.target.value)} readOnly={readOnly} rows={6} className="w-full rounded-2xl border border-input p-3 text-base outline-none focus:ring-2 focus:ring-brand/20 read-only:bg-muted" placeholder="Notes for staff. Do not include NRIC/FIN." />
-          {!readOnly && <button onClick={saveNotes} disabled={isPending} className="mt-3 min-h-12 w-full rounded-2xl bg-brand text-sm font-black text-white">{isPending ? 'Saving…' : 'Save notes'}</button>}
-        </div>
-      </div>}
+      {student && !locked && (
+        <ActionDialog title="Mark absent" onClose={() => setAbsenceFor(null)}>
+          <p className="font-bold">{student.fullName}</p>
+          <p className="mt-1 mb-4 text-sm text-muted-foreground">Did the family give advance notice? Both choices count as an absence.</p>
+          <div className="grid gap-2">
+            <button type="button" className="btn btn-secondary min-h-12" onClick={() => mark(student, 'absent', true)}>Absent (informed)</button>
+            <button type="button" className="btn btn-secondary min-h-12" onClick={() => mark(student, 'absent', false)}>Absent (no notice)</button>
+          </div>
+        </ActionDialog>
+      )}
+
+      {confirm && !locked && (
+        <ActionDialog title={confirm === 'end' ? 'End class?' : 'Mark everyone remaining absent?'} onClose={() => setConfirm(null)}>
+          <p className="text-sm text-muted-foreground">
+            {confirm === 'end'
+              ? initialNotes === null ? 'Ending class locks attendance.' : 'Ending class locks attendance and session notes.'
+              : 'This marks every unmarked student in the class as absent with no notice, including students outside your search.'}
+          </p>
+          {unmarked.length > 0 && <p className="mt-2 text-sm font-semibold">Still unmarked in this class · {unmarked.length}</p>}
+          {confirm === 'end' && draft !== null && <p className="notice notice-warning mt-2">You still have unsaved notes.</p>}
+          <div className="mt-4 flex flex-wrap justify-end gap-2">
+            <button type="button" className="btn btn-secondary" onClick={() => setConfirm(null)}>Cancel</button>
+            <button type="button" className="btn btn-danger" disabled={busy} onClick={finish}>
+              {confirm === 'end' ? 'End class' : `Mark ${unmarked.length} absent`}
+            </button>
+          </div>
+        </ActionDialog>
+      )}
     </div>
   )
 }

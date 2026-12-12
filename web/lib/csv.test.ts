@@ -27,4 +27,10 @@ describe('student CSV import', () => {
     expect(parseStudentCsv(',2012-01-01,Example School,P4,')).toHaveLength(1)
     expect(parseStudentCsv(',2012-01-01,Example School,P4,')[0].fullName).toBe('')
   })
+
+  it.each(['', 'full_name,date_of_birth,school,year_of_study,notes\n'])('limits student records, excluding the header and blank lines', header => {
+    const csv = header + 'Example Student\n\n'.repeat(500)
+    expect(parseStudentCsv(csv)).toHaveLength(500)
+    expect(() => parseStudentCsv(csv + 'Another Student')).toThrow(/limited to 500/)
+  })
 })

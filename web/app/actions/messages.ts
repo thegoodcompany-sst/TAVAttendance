@@ -1,7 +1,8 @@
 'use server'
 
 import { revalidatePath } from 'next/cache'
-import { requireAdmin, NRIC_RE } from '@/lib/admin'
+import { requireAdmin } from '@/lib/admin'
+import { NRIC_RE } from '@/lib/privacy'
 
 export async function replyToThread(
   studentId: string,

@@ -2,7 +2,7 @@
 
 import { useState, useTransition } from 'react'
 import { useRouter } from 'next/navigation'
-import { Download, ShieldOff, Trash2, EraserIcon, Loader2 } from 'lucide-react'
+import { Download } from 'lucide-react'
 import {
   anonymiseStudent,
   eraseStudent,
@@ -11,11 +11,18 @@ import {
 } from '@/app/actions/students'
 import type { ConsentRecord } from '@/lib/queries/pdpa'
 
-function statusColor(status: string) {
-  return status === 'granted'
-    ? 'text-emerald-700 bg-emerald-50'
-    : 'text-rose-700 bg-rose-50'
+function downloadExport(studentId: string, json: string) {
+  const url = URL.createObjectURL(new Blob([json], { type: 'application/json' }))
+  const link = document.createElement('a')
+  link.href = url
+  link.download = `pdpa-export-${studentId}-${new Date().toISOString().slice(0, 10)}.json`
+  document.body.appendChild(link)
+  link.click()
+  link.remove()
+  URL.revokeObjectURL(url)
 }
+
+type Removal = 'pseudonymise' | 'erase'
 
 export function PdpaPanel({
   studentId,
@@ -28,57 +35,31 @@ export function PdpaPanel({
 }) {
   const router = useRouter()
   const [error, setError] = useState<string | null>(null)
-  const [confirm, setConfirm] = useState<null | 'anonymise' | 'erase'>(null)
+  const [confirm, setConfirm] = useState<Removal | null>(null)
   const [isPending, startTransition] = useTransition()
 
-  const handleExport = () => {
+  function handleExport() {
     setError(null)
     startTransition(async () => {
       const { error, json } = await exportStudentData(studentId)
-      if (error || !json) {
-        setError(error ?? 'Export failed.')
-        return
-      }
-      const blob = new Blob([json], { type: 'application/json' })
-      const url = URL.createObjectURL(blob)
-      const a = document.createElement('a')
-      const date = new Date().toISOString().slice(0, 10)
-      a.href = url
-      a.download = `pdpa-export-${studentId}-${date}.json`
-      document.body.appendChild(a)
-      a.click()
-      a.remove()
-      URL.revokeObjectURL(url)
+      if (error || !json) setError(error ?? 'Export failed.')
+      else downloadExport(studentId, json)
     })
   }
 
-  const handleWithdraw = (consentType: string) => {
+  function handleWithdraw(consentType: string) {
     setError(null)
     startTransition(async () => {
       const { error } = await withdrawConsent(studentId, consentType)
       if (error) setError(error)
-      else router.refresh()
     })
   }
 
-  const handleAnonymise = () => {
+  function handleRemoval(action: Removal) {
     setError(null)
     startTransition(async () => {
-      const { error } = await anonymiseStudent(studentId)
-      if (error) {
-        setError(error)
-        setConfirm(null)
-      } else {
-        router.push('/students')
-        router.refresh()
-      }
-    })
-  }
-
-  const handleErase = () => {
-    setError(null)
-    startTransition(async () => {
-      const { error } = await eraseStudent(studentId)
+      const remove = action === 'pseudonymise' ? anonymiseStudent : eraseStudent
+      const { error } = await remove(studentId)
       if (error) {
         setError(error)
         setConfirm(null)
@@ -90,112 +71,90 @@ export function PdpaPanel({
   }
 
   return (
-    <div className="bg-white rounded-3xl p-6 shadow-card space-y-5">
-      <p className="text-xs font-semibold text-muted-foreground uppercase tracking-wide">
-        Privacy &amp; consent
-      </p>
-
-      {/* Consent ledger */}
-      <div className="space-y-2">
-        {consent.length === 0 ? (
-          <p className="text-sm text-muted-foreground">No consent records.</p>
+    <section className="panel text-sm">
+      <div className="panel-head">
+        <h2 className="section-title">Privacy &amp; consent</h2>
+      </div>
+      <div className="panel-body space-y-4">
+        {!consent.length ? (
+          <p className="text-muted-foreground">No consent records.</p>
         ) : (
-          consent.map(c => (
-            <div key={c.consentType} className="flex items-center justify-between gap-3 text-sm">
-              <div className="min-w-0">
-                <span className="font-medium">{c.consentType.replace(/_/g, ' ')}</span>
-                <span className="text-xs text-muted-foreground ml-2">
-                  {c.method.replace(/_/g, ' ')}
-                  {c.noticeVersion ? ` · notice v${c.noticeVersion}` : ''}
-                </span>
-              </div>
-              <div className="flex items-center gap-2 flex-shrink-0">
-                <span className={`text-xs font-medium px-2 py-0.5 rounded-full ${statusColor(c.status)}`}>
-                  {c.status}
-                </span>
-                {c.status === 'granted' && (
-                  <button
-                    onClick={() => handleWithdraw(c.consentType)}
-                    disabled={isPending}
-                    className="text-xs text-muted-foreground hover:text-destructive transition-colors disabled:opacity-50"
-                  >
-                    Withdraw
-                  </button>
+          <ul className="space-y-4">
+            {consent.map(c => (
+              <li key={c.consentType}>
+                <p className="font-semibold first-letter:uppercase">{c.consentType.replaceAll('_', ' ')}</p>
+                <p className="text-muted-foreground first-letter:uppercase">
+                  {c.method.replaceAll('_', ' ')}
+                  {c.noticeVersion && ` · notice v${c.noticeVersion}`}
+                </p>
+                <div className="mt-2 flex flex-wrap items-center justify-between gap-2">
+                  {c.status === 'granted' ? (
+                    <>
+                      <span className="rounded-lg bg-emerald-50 px-2 py-1 font-semibold text-emerald-800">Granted</span>
+                      <button
+                        onClick={() => handleWithdraw(c.consentType)}
+                        disabled={isPending || !!confirm}
+                        className="btn btn-secondary"
+                      >
+                        Withdraw<span className="sr-only"> {c.consentType.replaceAll('_', ' ')} consent</span>
+                      </button>
+                    </>
+                  ) : (
+                    <span className="rounded-lg bg-rose-50 px-2 py-1 font-semibold text-rose-800">Withdrawn</span>
+                  )}
+                </div>
+              </li>
+            ))}
+          </ul>
+        )}
+
+        <button onClick={handleExport} disabled={isPending || !!confirm} className="btn btn-secondary">
+          <Download size={16} aria-hidden /> Export student data (JSON)
+        </button>
+        <div className="border-t pt-4">
+          {!confirm ? (
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                onClick={() => { setError(null); setConfirm('pseudonymise') }}
+                disabled={isPending}
+                className="btn btn-secondary text-amber-900"
+              >
+                Pseudonymise
+              </button>
+              <button
+                onClick={() => { setError(null); setConfirm('erase') }}
+                disabled={isPending}
+                className="btn btn-secondary text-rose-800"
+              >
+                Erase
+              </button>
+            </div>
+          ) : (
+            <div className="space-y-3">
+              <div className="notice notice-warning" role="alert">
+                {confirm === 'pseudonymise' ? (
+                  <p>
+                    Redact <strong>{studentName}</strong>’s direct identifiers and rotate the attendance identity?
+                    Session history remains and could still identify this student in a small cohort.
+                  </p>
+                ) : (
+                  <p>Permanently erase <strong>{studentName}</strong>’s record and scrub audit snapshots?</p>
                 )}
+                <p className="mt-1 font-semibold">This cannot be undone.</p>
+              </div>
+              <div className="flex flex-wrap gap-2">
+                <button onClick={() => setConfirm(null)} disabled={isPending} className="btn btn-secondary">Cancel</button>
+                <button onClick={() => handleRemoval(confirm)} disabled={isPending} className="btn btn-danger">
+                  {confirm === 'pseudonymise' ? 'Yes, pseudonymise' : 'Yes, erase permanently'}
+                </button>
               </div>
             </div>
-          ))
-        )}
+          )}
+        </div>
+
+        {isPending && <p role="status" className="text-muted-foreground">Processing request…</p>}
+        {error && <p role="alert" className="notice notice-error">{error}</p>}
       </div>
-
-      {/* Subject-access export */}
-      <button
-        onClick={handleExport}
-        disabled={isPending}
-        className="inline-flex items-center gap-1.5 text-sm font-medium text-brand-ink hover:text-brand transition-colors disabled:opacity-50"
-      >
-        {isPending ? <Loader2 size={14} className="animate-spin" /> : <Download size={14} />}
-        Export this student&apos;s data (JSON)
-      </button>
-
-      {/* Erasure / pseudonymisation (RPC keeps its legacy name) */}
-      <div className="pt-2 border-t border-border space-y-2">
-        {confirm === null && (
-          <div className="flex flex-wrap items-center gap-2">
-            <button
-              onClick={() => setConfirm('anonymise')}
-              disabled={isPending}
-              className="inline-flex items-center gap-1.5 text-xs font-medium text-amber-700 bg-amber-50 hover:bg-amber-100 px-2.5 py-1.5 rounded-lg transition-colors disabled:opacity-50"
-            >
-              <ShieldOff size={13} /> Pseudonymise
-            </button>
-            <button
-              onClick={() => setConfirm('erase')}
-              disabled={isPending}
-              className="inline-flex items-center gap-1.5 text-xs font-medium text-destructive bg-destructive/8 hover:bg-destructive/15 px-2.5 py-1.5 rounded-lg transition-colors disabled:opacity-50"
-            >
-              <Trash2 size={13} /> Erase
-            </button>
-          </div>
-        )}
-
-        {confirm === 'anonymise' && (
-          <div className="text-sm space-y-2">
-            <p className="text-muted-foreground">
-              Redact <span className="font-medium text-foreground">{studentName}</span>&apos;s
-              direct identifiers and rotate the attendance identity? Session-linked history remains
-              and may still be re-identifiable in a small cohort. This cannot be undone.
-            </p>
-            <div className="flex items-center gap-2">
-              <button onClick={handleAnonymise} disabled={isPending} className="inline-flex items-center gap-1 text-xs font-medium text-amber-700 hover:text-amber-800 disabled:opacity-50">
-                {isPending ? <Loader2 size={12} className="animate-spin" /> : <ShieldOff size={12} />}
-                Yes, pseudonymise
-              </button>
-              <span className="text-muted-foreground text-xs">·</span>
-              <button onClick={() => setConfirm(null)} className="text-xs text-muted-foreground hover:text-foreground">Cancel</button>
-            </div>
-          </div>
-        )}
-
-        {confirm === 'erase' && (
-          <div className="text-sm space-y-2">
-            <p className="text-muted-foreground">
-              Permanently erase <span className="font-medium text-foreground">{studentName}</span> and
-              scrub audit snapshots? This is a hard delete and cannot be undone.
-            </p>
-            <div className="flex items-center gap-2">
-              <button onClick={handleErase} disabled={isPending} className="inline-flex items-center gap-1 text-xs font-medium text-destructive hover:text-destructive/80 disabled:opacity-50">
-                {isPending ? <Loader2 size={12} className="animate-spin" /> : <EraserIcon size={12} />}
-                Yes, erase permanently
-              </button>
-              <span className="text-muted-foreground text-xs">·</span>
-              <button onClick={() => setConfirm(null)} className="text-xs text-muted-foreground hover:text-foreground">Cancel</button>
-            </div>
-          </div>
-        )}
-      </div>
-
-      {error && <p className="text-xs text-destructive">{error}</p>}
-    </div>
+    </section>
   )
 }

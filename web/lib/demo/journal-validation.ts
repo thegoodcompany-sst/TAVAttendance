@@ -7,6 +7,7 @@ export const MAX_JOURNAL_ROWS = 1024
 const unsafeKeys = new Set(['__proto__', 'prototype', 'constructor'])
 const id = (value: unknown): value is string => typeof value === 'string'
   && value.length > 0 && value.length <= 128 && !unsafeKeys.has(value)
+export { id as validDemoId }
 const object = (value: unknown): value is Record<string, unknown> =>
   value !== null && typeof value === 'object' && !Array.isArray(value)
 
@@ -20,6 +21,7 @@ const columns: Record<string, string> = {
   class_tutor_assignments: 'class_id tutor_id assigned_until created_at',
   sessions: 'class_id session_date topic notes started_at ended_at sub_tutor_id created_at',
   attendance_records: 'session_id student_id status marked_at marked_by notes late_reason absence_informed client_mutation_id',
+  attendance_mutation_receipts: 'session_id student_id actor_id',
   student_results: 'student_id subject grade updated_by updated_at created_at',
   result_slips: 'student_id exam_name exam_date subject score max_score file_path uploaded_by uploaded_at acknowledged_at acknowledged_by',
   messages: 'sender_id recipient_id student_id subject body sent_at read_at',
@@ -67,6 +69,7 @@ function validRow(table: string, key: string, row: unknown): boolean {
     || !Number.isFinite(Date.parse(row.session_date))
     || new Date(row.session_date).toISOString().slice(0, 10) !== row.session_date)) return false
   if (table === 'attendance_records' && !['present', 'late', 'absent'].includes(row.status as string)) return false
+  if (table === 'attendance_mutation_receipts' && !(id(row.session_id) && id(row.student_id) && id(row.actor_id))) return false
   return true
 }
 

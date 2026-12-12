@@ -1,41 +1,26 @@
+import 'server-only'
+import { getVerifiedViewer } from '@/lib/queries/viewer'
 import { createClient } from '@/lib/supabase/server'
 
-// NRIC/FIN pattern — mirrors the server-side DB trigger reject_nric_in_notes()
-// so we can give a friendly message before hitting the database.
-export const NRIC_RE = /\b[STFGM][0-9]{7}[A-Z]\b/i
-
-/** Shared auth gate for admin-only server actions. */
-export async function requireAdmin() {
+async function requireRole(access: 'admin' | 'staff') {
   const supabase = await createClient()
-  const { data: { user } } = await supabase.auth.getUser()
-  if (!user) return { error: 'Not authenticated.' as const, supabase, user: null }
+  const denied = { supabase, user: null, role: null, enabledFlags: null }
+  const viewer = await getVerifiedViewer(supabase).catch(() => undefined)
+  if (viewer === undefined) return { ...denied, error: 'Could not verify your role. Please try again.' } as const
+  if (!viewer) return { ...denied, error: 'Not authenticated.' } as const
 
-  const { data: profile } = await supabase
-    .from('profiles')
-    .select('role')
-    .eq('id', user.id)
-    .single()
-
-  if (profile?.role !== 'admin') {
-    return { error: 'Only admins can perform this action.' as const, supabase, user: null }
+  const { profile, user } = viewer
+  if (profile?.role === 'admin' || (access === 'staff' && profile?.role === 'tutor')) {
+    return { error: null, supabase, user, role: profile.role, enabledFlags: profile.enabled_flags } as const
   }
-  return { error: null, supabase, user }
+  const error = access === 'admin' ? 'Only admins can perform this action.' : 'Only staff can perform this action.'
+  return { ...denied, error } as const
 }
 
-/** Shared auth gate for attendance and tutor-facing mobile actions. */
-export async function requireStaff() {
-  const supabase = await createClient()
-  const { data: { user } } = await supabase.auth.getUser()
-  if (!user) return { error: 'Not authenticated.' as const, supabase, user: null, role: null }
+export function requireAdmin() {
+  return requireRole('admin')
+}
 
-  const { data: profile } = await supabase
-    .from('profiles')
-    .select('role')
-    .eq('id', user.id)
-    .single()
-
-  if (profile?.role !== 'admin' && profile?.role !== 'tutor') {
-    return { error: 'Only staff can perform this action.' as const, supabase, user: null, role: null }
-  }
-  return { error: null, supabase, user, role: profile.role as 'admin' | 'tutor' }
+export function requireStaff() {
+  return requireRole('staff')
 }

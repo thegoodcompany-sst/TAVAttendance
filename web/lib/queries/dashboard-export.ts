@@ -1,5 +1,6 @@
 import type { createClient } from '@/lib/supabase/server'
 import type { ExportRow } from '@/lib/dashboard-export'
+import { collectByKey } from './pages'
 
 const PAGE_SIZE = 1000
 
@@ -31,34 +32,31 @@ export async function fetchExportRows(
   { table, columns }: { table: string; columns: string[] },
   studySpaceMetadata = false,
 ): Promise<ExportRow[]> {
-  const rows: ExportRow[] = []
   const key = table === 'feature_flags' ? 'key' : 'id'
-  // Cursors avoid positional skips after deletes. This is not a snapshot of
-  // concurrent edits; an empty page ends the scan even with a lower hosted cap.
-  for (;;) {
-    const classRelated = ['sessions', 'enrollments', 'class_tutor_assignments'].includes(table)
-    const sessionRelated = ['attendance_records', 'dismissals'].includes(table)
-    const relation = classRelated
-      ? ',class:classes!inner(is_study_space)'
-      : sessionRelated
-        ? ',session:sessions!inner(class:classes!inner(is_study_space))'
-        : ''
-    let query = supabase.from(table).select(columns.join(',') + relation)
+  const classRelated = ['sessions', 'enrollments', 'class_tutor_assignments'].includes(table)
+  const sessionRelated = ['attendance_records', 'dismissals'].includes(table)
+  const relation = classRelated
+    ? ',class:classes!inner(is_study_space)'
+    : sessionRelated
+      ? ',session:sessions!inner(class:classes!inner(is_study_space))'
+      : ''
+  const projection = columns.join(',') + relation
+
+  // Counting nested joins and long event histories can cost more than
+  // checking for an empty last page. Small reference tables finish in one read.
+  const countFirst = !relation && !['audit_log', 'app_events', 'messages'].includes(table)
+  return collectByKey<ExportRow>(table, after => {
+    let query = supabase.from(table).select(projection, countFirst && !after ? { count: 'exact' } : undefined)
     if (table === 'classes') query = query.eq('is_study_space', studySpaceMetadata)
     if (classRelated) query = query.eq('class.is_study_space', studySpaceMetadata)
     if (sessionRelated) query = query.eq('session.class.is_study_space', studySpaceMetadata)
     if (table === 'profiles') query = query.in('role', ['admin', 'tutor'])
-    const after = rows.at(-1)?.[key]
-    if (after !== undefined) query = query.gt(key, after)
-    const { data, error } = await query
-      .order(key, { ascending: true })
-      .limit(PAGE_SIZE)
+    if (after) query = query.gt(key, after)
+    return query.order(key, { ascending: true }).limit(PAGE_SIZE)
       .overrideTypes<ExportRow[], { merge: false }>()
-    if (error) throw new Error(`Could not export ${table}.`)
-    const page = data ?? []
-    if (!page.length) return rows
-    rows.push(...page)
-  }
+  }, row => typeof row[key] === 'string' ? row[key] : '').catch(() => {
+    throw new Error(`Could not export ${table}.`)
+  })
 }
 
 export async function fetchStudySpaceReferences(supabase: Awaited<ReturnType<typeof createClient>>) {

@@ -1,140 +1,164 @@
 'use client'
 
-import { useMemo, useState, useTransition } from 'react'
-import { useRouter } from 'next/navigation'
-import { Search, UserCheck, X } from 'lucide-react'
-import { clearKioskAttendance, markKioskAttendance, prepareSignInBoard, signInKioskStudent } from '@/app/actions/mobile'
+import { Link } from '@/components/link'
+import { useState } from 'react'
+import { LockKeyhole, Pencil } from 'lucide-react'
+import { prepareSignInBoard, saveKioskAttendance } from '@/app/actions/mobile'
 import type { KioskEntry } from '@/lib/mobile-queries'
 import { statusLabel, type AttendanceStatus } from '@/lib/status'
+import { ActionDialog } from '@/components/action-dialog'
+import { MarkLabel, RollCallList, useRegisterActions } from './roll-call'
 
-const style: Record<string, string> = {
-  present: 'border-emerald-300 bg-emerald-50 text-emerald-800',
-  late: 'border-amber-300 bg-amber-50 text-amber-900',
-  absent: 'border-red-300 bg-red-50 text-red-800',
-  unmarked: 'border-brand/10 bg-white text-brand-ink',
+const corrections = [
+  { status: 'present', informed: null },
+  { status: 'late', informed: null },
+  { status: 'absent', informed: true },
+  { status: 'absent', informed: false },
+  { status: null, informed: null },
+] as const
+
+function ClosedEntry({ entry }: { entry: KioskEntry }) {
+  const open = entry.sessions.filter(session => !session.closed)
+  return (
+    <div className="p-4">
+      <h2 className="font-bold">{entry.fullName}</h2>
+      <p className="mt-0.5 text-sm text-muted-foreground">{entry.sessions.map(session => session.className).join(' · ')}</p>
+      <MarkLabel entry={entry} board />
+      <p className="mt-2 flex items-center gap-2 text-sm font-semibold text-muted-foreground">
+        <LockKeyhole size={16} aria-hidden className="shrink-0" />
+        {open.length ? 'A class has ended. Use an open register to make changes.' : 'Sign-in closed · Read only'}
+      </p>
+      {open.map(({ id, className }) => (
+        <Link key={id} className="text-link flex min-h-11 items-center text-sm" href={`/mobile/sessions/${id}`}>
+          Open {className} register
+        </Link>
+      ))}
+    </div>
+  )
 }
 
-export function SignInBoard({ initialEntries }: { initialEntries: KioskEntry[] }) {
-  const router = useRouter()
-  const [entries, setEntries] = useState(initialEntries)
-  const [query, setQuery] = useState('')
-  const [error, setError] = useState<string | null>(null)
-  const [busy, setBusy] = useState<Set<string>>(new Set())
-  const [isPending, startTransition] = useTransition()
-  const filtered = useMemo(() => entries.filter(entry => entry.fullName.toLowerCase().includes(query.toLowerCase())), [entries, query])
+export function SignInBoard({ entries }: { entries: KioskEntry[] }) {
+  const { feedback, busy, run } = useRegisterActions()
+  const [editing, setEditing] = useState<string | null>(null)
+  const [prepared, setPrepared] = useState(false)
+  const selected = editing && entries.find(entry => entry.studentId === editing)
+  const preparing = Boolean(feedback.prepare?.saving)
 
-  function prepare() {
-    startTransition(async () => {
-      const result = await prepareSignInBoard()
-      if (result.error) setError(result.error)
-      else router.refresh()
-    })
+  function save(entry: KioskEntry, action: 'sign_in' | AttendanceStatus, informed: boolean | null = null) {
+    if (preparing || entry.sessions.some(session => session.closed)) return
+    setEditing(null)
+    const label = action === 'sign_in' ? 'Signing in…'
+      : action ? 'Saving · ' + statusLabel(action, informed) + '…' : 'Clearing mark…'
+    const observed = entry.sessions.map(({ id, markedAt }) => ({ id, markedAt }))
+    run(entry.studentId, label, () => saveKioskAttendance(entry.studentId, observed, action ?? 'clear', informed))
   }
 
-  function mark(
-    entry: KioskEntry,
-    status: Exclude<AttendanceStatus, null>,
-    absenceInformed: boolean | null = null,
-  ) {
-    const previous = entry.status
-    const previousInformed = entry.absenceInformed
-    setEntries(current => current.map(row => row.studentId === entry.studentId ? {
-      ...row,
-      status,
-      absenceInformed: status === 'absent' ? absenceInformed : null,
-      markedAt: new Date().toISOString(),
-    } : row))
-    setBusy(current => new Set(current).add(entry.studentId))
-    startTransition(async () => {
-      const result = await markKioskAttendance(entry.sessionIds, entry.studentId, status, absenceInformed)
-      setBusy(current => { const next = new Set(current); next.delete(entry.studentId); return next })
-      if (result.error) {
-        setEntries(current => current.map(row => row.studentId === entry.studentId ? {
-          ...row,
-          status: previous,
-          absenceInformed: previousInformed,
-        } : row))
-        setError(result.error)
-      }
-    })
-  }
+  const prepare = (
+    <button
+      type="button"
+      className={`btn ${entries.length ? 'btn-secondary' : 'btn-primary'}`}
+      disabled={busy}
+      onClick={() => run('prepare', 'Preparing…', prepareSignInBoard, () => setPrepared(true))}
+    >
+      {feedback.prepare?.saving ?? 'Prepare today’s board'}
+    </button>
+  )
 
-  function clear(entry: KioskEntry) {
-    const previous = entry.status
-    const previousMarkedAt = entry.markedAt
-    const previousInformed = entry.absenceInformed
-    setEntries(current => current.map(row => row.studentId === entry.studentId ? {
-      ...row,
-      status: null,
-      absenceInformed: null,
-      markedAt: null,
-    } : row))
-    setBusy(current => new Set(current).add(entry.studentId))
-    startTransition(async () => {
-      const result = await clearKioskAttendance(entry.sessionIds, entry.studentId)
-      setBusy(current => { const next = new Set(current); next.delete(entry.studentId); return next })
-      if (result.error) {
-        setEntries(current => current.map(row => row.studentId === entry.studentId ? {
-          ...row,
-          status: previous,
-          absenceInformed: previousInformed,
-          markedAt: previousMarkedAt,
-        } : row))
-        setError(result.error)
-      }
-    })
-  }
-
-  function signIn(entry: KioskEntry) {
-    if (entry.status === 'present') return clear(entry)
-    const previous = entry.status
-    const previousInformed = entry.absenceInformed
-    setEntries(current => current.map(row => row.studentId === entry.studentId ? {
-      ...row,
-      status: 'present',
-      absenceInformed: null,
-      markedAt: new Date().toISOString(),
-    } : row))
-    setBusy(current => new Set(current).add(entry.studentId))
-    startTransition(async () => {
-      const result = await signInKioskStudent(entry.sessionIds, entry.studentId)
-      setBusy(current => { const next = new Set(current); next.delete(entry.studentId); return next })
-      if (result.error) {
-        setEntries(current => current.map(row => row.studentId === entry.studentId ? {
-          ...row,
-          status: previous,
-          absenceInformed: previousInformed,
-        } : row))
-        setError(result.error)
-      } else if (result.status) {
-        setEntries(current => current.map(row => row.studentId === entry.studentId ? {
-          ...row,
-          status: result.status!,
-          absenceInformed: null,
-        } : row))
-      }
-    })
-  }
-
-  return <div className="space-y-4">
-    <button onClick={prepare} disabled={isPending} className="flex min-h-12 w-full items-center justify-center gap-2 rounded-2xl bg-accent-marigold text-sm font-black text-brand-ink shadow-card"><UserCheck size={18} />{isPending ? 'Preparing…' : "Prepare today's sign-in board"}</button>
-    <label className="flex min-h-12 items-center gap-2 rounded-2xl border border-brand/10 bg-white px-3 shadow-card"><Search size={18} className="text-brand/50"/><input value={query} onChange={event => setQuery(event.target.value)} placeholder="Find a student" className="min-w-0 flex-1 bg-transparent text-base outline-none" />{query && <button onClick={() => setQuery('')}><X size={17}/></button>}</label>
-    {error && <p role="alert" className="rounded-xl bg-red-50 px-3 py-2 text-sm text-red-700">{error}</p>}
-    <div className="grid grid-cols-2 gap-3">{filtered.map(entry => <article key={entry.studentId} className={`min-h-36 rounded-[1.5rem] border p-4 shadow-card ${style[entry.status ?? 'unmarked']}`}>
-      <button type="button" disabled={busy.has(entry.studentId)} onClick={() => signIn(entry)} className="flex h-full w-full flex-col text-left disabled:opacity-60">
-        <p className="font-display text-lg font-semibold leading-tight">{entry.fullName}</p>
-        <p className="mt-1 line-clamp-2 text-[11px] font-bold opacity-65">{entry.classNames.join(' · ')}</p>
-        <span className="mt-auto rounded-full bg-current/10 px-2 py-1 text-[10px] font-black uppercase tracking-wide">
-          {busy.has(entry.studentId) ? 'Saving' : statusLabel(entry.status, entry.absenceInformed) === 'Not here yet' ? 'Tap to sign in' : statusLabel(entry.status, entry.absenceInformed)}
-        </span>
-      </button>
-      <div className="mt-2 grid grid-cols-2 gap-1 border-t border-current/10 pt-2">
-        <button onClick={() => mark(entry, 'late')} aria-label={`Mark ${entry.fullName} late`} className="min-h-8 rounded-lg bg-white/65 text-[10px] font-black uppercase">Late</button>
-        <button onClick={() => clear(entry)} aria-label={`Mark ${entry.fullName} not here yet`} className="min-h-8 rounded-lg bg-white/65 text-[10px] font-black uppercase">Not here yet</button>
-        <button onClick={() => mark(entry, 'absent', true)} aria-label={`Mark ${entry.fullName} absent informed`} className="min-h-8 rounded-lg bg-white/65 text-[10px] font-black uppercase">Informed</button>
-        <button onClick={() => mark(entry, 'absent', false)} aria-label={`Mark ${entry.fullName} absent no notice`} className="min-h-8 rounded-lg bg-white/65 text-[10px] font-black uppercase">No notice</button>
+  if (!entries.length) {
+    return (
+      <div className="panel empty-state space-y-3">
+        <h2 className="section-title">No students on the board</h2>
+        <p role="status">{prepared
+          ? 'Check today’s class schedule and enrolments.'
+          : 'Prepare the board to create today’s scheduled sessions.'}</p>
+        {prepare}
+        {feedback.prepare?.error && <p role="alert" className="notice notice-error">{feedback.prepare.error}</p>}
       </div>
-    </article>)}</div>
-    {entries.length === 0 && <div className="rounded-[1.5rem] bg-white p-8 text-center shadow-card"><p className="font-bold">No sign-in cards yet</p><p className="mt-1 text-sm text-muted-foreground">Prepare the board to create today&apos;s scheduled sessions.</p></div>}
-  </div>
+    )
+  }
+
+  return (
+    <div className="space-y-3">
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <p className="flex-[1_1_15rem] text-sm text-muted-foreground">
+          Sign in once for all listed classes. Late arrivals are marked automatically.
+        </p>
+        {prepare}
+      </div>
+      {feedback.prepare?.error && <p role="alert" className="notice notice-error">{feedback.prepare.error}</p>}
+      <RollCallList entries={entries} feedback={feedback} board>
+        {entry => {
+          if (entry.sessions.some(session => session.closed)) return <ClosedEntry entry={entry} />
+          const saving = feedback[entry.studentId]?.saving
+          const classes = entry.sessions.map(session => session.className).join(' · ')
+          const changeLabel = `Change attendance for ${entry.fullName}, ${classes}`
+          return (
+            <div className="flex items-center gap-1 pr-2 sm:pr-3">
+              <button
+                type="button"
+                disabled={preparing || Boolean(saving)}
+                aria-label={entry.status ? `${changeLabel}, ${statusLabel(entry.status, entry.absenceInformed)}` : `Sign in ${entry.fullName}, ${classes}`}
+                onClick={() => entry.status ? setEditing(entry.studentId) : save(entry, 'sign_in')}
+                className="flex min-w-0 flex-1 flex-wrap items-center justify-between gap-2 rounded-xl px-3 py-3.5 text-left hover:bg-brand-soft/50 active:bg-brand-soft disabled:opacity-75 sm:px-5"
+              >
+                <span className="min-w-0 flex-[1_1_8rem]">
+                  <span className="block font-bold leading-snug text-brand-ink">{entry.fullName}</span>
+                  <span className="mt-0.5 block text-sm text-muted-foreground">{classes}</span>
+                  <MarkLabel entry={entry} saving={saving} board />
+                </span>
+                {entry.status ? (
+                  <span className="inline-flex min-h-11 items-center gap-2 text-sm font-bold text-brand">
+                    Change <Pencil size={16} aria-hidden />
+                  </span>
+                ) : (
+                  <span className="inline-flex min-h-11 items-center justify-center rounded-lg bg-brand px-2.5 text-sm font-bold text-white">
+                    Sign in
+                  </span>
+                )}
+              </button>
+              {!entry.status && (
+                <button
+                  type="button"
+                  aria-label={changeLabel}
+                  disabled={preparing || Boolean(saving)}
+                  onClick={() => setEditing(entry.studentId)}
+                  className="grid size-11 shrink-0 place-items-center rounded-lg text-muted-foreground hover:bg-brand-soft hover:text-brand"
+                ><Pencil size={17} aria-hidden /></button>
+              )}
+            </div>
+          )
+        }}
+      </RollCallList>
+
+      {selected && !selected.sessions.some(session => session.closed) && (
+        <ActionDialog title="Change attendance" onClose={() => setEditing(null)}>
+          <p className="font-bold">{selected.fullName}</p>
+          <MarkLabel entry={selected} board />
+          <p className="mt-1 mb-4 text-sm text-muted-foreground">Applies to {selected.sessions.map(session => session.className).join(' · ')}</p>
+          <div className="grid gap-2">
+            {selected.status === 'absent' && (
+              <button type="button" className="btn btn-primary min-h-12" onClick={() => save(selected, 'sign_in')}>
+                Sign in now
+              </button>
+            )}
+            {corrections.map(({ status, informed }) => {
+              if (status === 'present' && (!selected.status || selected.status === 'absent')) return null
+              const label = statusLabel(status, informed)
+              const active = selected.status === status && (status !== 'absent' || selected.absenceInformed === informed)
+              return (
+                <button
+                  key={label}
+                  type="button"
+                  className="btn btn-secondary min-h-11 aria-pressed:bg-brand-soft"
+                  aria-pressed={active}
+                  disabled={active}
+                  onClick={() => save(selected, status, informed)}
+                >{status === null && selected.status ? 'Clear mark · ' : ''}{label}</button>
+              )
+            })}
+          </div>
+        </ActionDialog>
+      )}
+    </div>
+  )
 }

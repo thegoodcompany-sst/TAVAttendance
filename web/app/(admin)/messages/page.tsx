@@ -1,119 +1,69 @@
-import Link from 'next/link'
-import { createClient } from '@/lib/supabase/server'
-import { PageHeader } from '@/components/dashboard/page-header'
+import { Link } from '@/components/link'
+import { ChevronRight } from 'lucide-react'
 import { Avatar } from '@/components/dashboard/avatar'
+import { PageHeader } from '@/components/dashboard/page-header'
+import { getAdminThreads } from '@/lib/queries/messages'
 
+export const metadata = { title: 'Messages' }
 export const dynamic = 'force-dynamic'
 
-type MessageRow = {
-  id: string
-  sender_id: string | null
-  recipient_id: string | null
-  student_id: string | null
-  subject: string | null
-  body: string
-  sent_at: string
-  read_at: string | null
-  student: { full_name: string } | null
-}
-
-function relativeTime(iso: string): string {
-  const then = new Date(iso).getTime()
-  const now = Date.now()
-  const mins = Math.round((now - then) / 60_000)
-  if (mins < 1) return 'now'
-  if (mins < 60) return `${mins}m`
-  const hours = Math.round(mins / 60)
-  if (hours < 24) return `${hours}h`
-  const days = Math.round(hours / 24)
-  if (days < 14) return `${days}d`
-  return new Intl.DateTimeFormat('en-SG', {
-    timeZone: 'Asia/Singapore',
-    day: 'numeric',
-    month: 'short',
-  }).format(new Date(iso))
-}
+const date = new Intl.DateTimeFormat('en-SG', {
+  timeZone: 'Asia/Singapore', day: 'numeric', month: 'short', year: 'numeric',
+})
 
 export default async function AdminMessagesPage() {
-  const supabase = await createClient()
-  const { data: messages } = await supabase
-    .from('messages')
-    .select('id, sender_id, recipient_id, student_id, subject, body, sent_at, read_at, student:students(full_name)')
-    .order('sent_at', { ascending: false })
-    .returns<MessageRow[]>()
-
-  const participantIds = [...new Set((messages ?? []).flatMap(m => [m.sender_id, m.recipient_id].filter((id): id is string => Boolean(id))))]
-  const profiles = new Map<string, { role: string; name: string }>()
-  if (participantIds.length > 0) {
-    const { data } = await supabase.from('profiles').select('id, role, full_name').in('id', participantIds)
-    for (const profile of data ?? []) profiles.set(profile.id, { role: profile.role, name: profile.full_name })
-  }
-
-  const threads = new Map<string, { studentId: string; parentId: string; name: string; latest: MessageRow; unread: number }>()
-  for (const m of messages ?? []) {
-    if (!m.student_id) continue
-    const parentId = m.sender_id && profiles.get(m.sender_id)?.role === 'parent' ? m.sender_id : m.recipient_id
-    if (!parentId) continue
-    const key = `${m.student_id}:${parentId}`
-    const existing = threads.get(key)
-    const isUnread = m.read_at === null && m.sender_id === parentId
-    if (!existing) {
-      const parentName = profiles.get(parentId)?.name ?? 'Parent'
-      const studentName = m.student?.full_name ?? 'Unknown student'
-      threads.set(key, {
-        studentId: m.student_id,
-        parentId,
-        name: `${parentName} · ${studentName}`,
-        latest: m,
-        unread: isUnread ? 1 : 0,
-      })
-    } else if (isUnread) {
-      existing.unread += 1
-    }
-  }
-
-  const list = [...threads.entries()]
+  const threads = await getAdminThreads()
+  const unread = threads.reduce((total, thread) => total + thread.unread, 0)
 
   return (
-    <div className="max-w-4xl mx-auto space-y-6">
-      <PageHeader
-        title="Messages"
-        subtitle="Centre ↔ parent threads"
-      />
-
-      {list.length === 0 ? (
-        <div className="bg-white rounded-[1.25rem] p-12 text-center shadow-card">
-          <p className="text-sm text-muted-foreground">No messages yet.</p>
+    <div className="page-stack max-w-4xl">
+      <PageHeader title="Messages" />
+      <section className="panel">
+        <div className="panel-head">
+          <h2 className="section-title">Parent conversations</h2>
+          {threads.length > 0 && (
+            <span className="text-sm font-semibold text-muted-foreground tabular-nums">
+              {unread ? `${unread} unread` : 'All caught up'}
+            </span>
+          )}
         </div>
-      ) : (
-        <div className="bg-white rounded-[1.25rem] shadow-card overflow-hidden divide-y divide-border">
-          {list.map(([key, thread]) => (
-            <Link
-              key={key}
-              href={`/messages/${thread.studentId}?parentId=${thread.parentId}`}
-              prefetch
-              className="flex items-center gap-4 p-4 sm:px-5 hover:bg-muted/50 transition-colors"
-            >
-              <Avatar name={thread.name} size="sm" />
-              <div className="min-w-0 flex-1">
-                <div className="flex items-center justify-between gap-2">
-                  <p className="font-bold text-sm text-brand-ink truncate">{thread.name}</p>
-                  {thread.unread > 0 ? (
-                    <span className="flex-shrink-0 inline-flex min-w-5 h-5 items-center justify-center rounded-full bg-accent-marigold px-1.5 text-[0.6rem] font-black text-accent-marigold-foreground">
-                      {thread.unread}
+        {!threads.length && (
+          <p className="empty-state">No conversations yet. Messages from parents will appear here.</p>
+        )}
+        <ul className="divide-y divide-border">
+          {threads.map(thread => (
+            <li key={`${thread.studentId}:${thread.parentId}`}>
+              <Link
+                href={`/messages/${thread.studentId}?parentId=${thread.parentId}`}
+                className="panel-body group flex items-start gap-3 transition-colors hover:bg-brand-soft sm:gap-4"
+              >
+                <Avatar name={thread.parentName} />
+                <div className="min-w-0 flex-1 space-y-1 text-sm">
+                  <div className="flex flex-wrap items-baseline justify-between gap-x-2 gap-y-1">
+                    <span className="text-base font-bold wrap-anywhere text-brand-ink group-hover:text-brand">
+                      {thread.parentName}
                     </span>
-                  ) : (
-                    <time className="flex-shrink-0 font-mono text-[0.6rem] text-muted-foreground">
-                      {relativeTime(thread.latest.sent_at)}
+                    <time className="text-xs text-muted-foreground tabular-nums" dateTime={thread.sentAt}>
+                      {date.format(new Date(thread.sentAt))}
                     </time>
-                  )}
+                  </div>
+                  <p className="wrap-anywhere text-muted-foreground">About {thread.studentName}</p>
+                  <p className={`line-clamp-2 wrap-anywhere sm:line-clamp-1 ${thread.unread ? 'font-semibold text-brand-ink' : 'text-muted-foreground'}`}>
+                    {thread.preview}
+                  </p>
                 </div>
-                <p className="text-xs text-muted-foreground mt-0.5 truncate">{thread.latest.body}</p>
-              </div>
-            </Link>
+                {thread.unread > 0 ? (
+                  <span className="min-w-6 rounded-full bg-brand px-1.5 text-center text-xs leading-6 font-bold text-white tabular-nums">
+                    {thread.unread}<span className="sr-only"> unread</span>
+                  </span>
+                ) : (
+                  <ChevronRight size={18} aria-hidden className="self-center text-muted-foreground" />
+                )}
+              </Link>
+            </li>
           ))}
-        </div>
-      )}
+        </ul>
+      </section>
     </div>
   )
 }

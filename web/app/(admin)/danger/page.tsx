@@ -1,69 +1,63 @@
 import { notFound } from 'next/navigation'
-import { createClient } from '@/lib/supabase/server'
+import { TriangleAlert } from 'lucide-react'
+import { createClient, getVerifiedUser } from '@/lib/supabase/server'
 import { isSuperadmin } from '@/lib/superadmin'
 import { PageHeader } from '@/components/dashboard/page-header'
 import { WipeForm } from './wipe-form'
 
+export const metadata = { title: 'Pre-launch data wipe' }
+
 const WIPED = [
-  'Students and their enrolments',
-  'All classes (except the internal Study Space)',
-  'Sessions and attendance records',
-  'Dismissals',
-  'Tutor-entered results',
-  'Consent records, correction requests, disclosure log',
-  'Parent ↔ student links',
-  'Audit-log snapshots for the above',
+  'Students, enrolments and parent links',
+  'All classes except Study Space',
+  'All sessions, attendance and dismissals, including Study Space',
+  'Results, result slips, student photos and awards',
+  'Messages, food polls and responses',
+  'Consent records, correction requests and the disclosure log',
+  'App events and audit snapshots of deleted data',
 ]
 
 const KEPT = [
-  'Staff and parent accounts (logins, roles)',
-  'Feature flags and app configuration',
+  'Staff and parent accounts, logins and roles',
+  'Feature flags and app settings',
   'Data Protection Notice versions',
-  'The Study Space class (its sessions/records are still wiped)',
+  'The Study Space class itself',
 ]
 
 export default async function DangerPage() {
   const supabase = await createClient()
-  const { error: authError } = await supabase.auth.getUser()
+  const { error: authError } = await getVerifiedUser(supabase)
   if (authError) throw authError
-
   if (!(await isSuperadmin(supabase))) notFound()
 
   return (
-    <div className="max-w-3xl mx-auto space-y-8">
+    <div className="page-stack max-w-4xl">
       <PageHeader
         title="Pre-launch data wipe"
-        subtitle="Permanently clears all operational and roster data. Accounts and configuration are kept."
+        subtitle="Review which records and files will be deleted for the whole centre."
       />
-
-      <div className="grid gap-4 sm:grid-cols-2">
-        <div className="bg-white rounded-2xl border border-destructive/30 shadow-sm overflow-hidden">
-          <div className="px-5 py-3 border-b border-destructive/20 bg-destructive/5">
-            <h2 className="text-sm font-semibold text-destructive">Wiped</h2>
-          </div>
-          <ul className="px-5 py-4 space-y-1.5 text-sm text-foreground list-disc list-inside">
+      <div className="panel grid divide-y divide-border lg:grid-cols-[3fr_2fr] lg:divide-x lg:divide-y-0">
+        <section className="panel-body">
+          <h2 className="section-title text-destructive">Permanently deleted</h2>
+          <ul className="mt-3 list-disc space-y-2 pl-5 text-sm leading-relaxed marker:text-destructive">
             {WIPED.map(item => <li key={item}>{item}</li>)}
           </ul>
-        </div>
-
-        <div className="bg-white rounded-2xl border border-border shadow-sm overflow-hidden">
-          <div className="px-5 py-3 border-b border-border bg-muted">
-            <h2 className="text-sm font-semibold text-foreground">Kept</h2>
-          </div>
-          <ul className="px-5 py-4 space-y-1.5 text-sm text-foreground list-disc list-inside">
+        </section>
+        <section className="panel-body">
+          <h2 className="section-title">Kept</h2>
+          <ul className="mt-3 list-disc space-y-2 pl-5 text-sm leading-relaxed marker:text-muted-foreground">
             {KEPT.map(item => <li key={item}>{item}</li>)}
           </ul>
-        </div>
+        </section>
       </div>
 
-      <div className="bg-white rounded-2xl border border-destructive/30 shadow-sm p-6">
-        <h2 className="text-sm font-semibold text-destructive">This cannot be undone</h2>
-        <p className="text-sm text-muted-foreground mt-1 mb-5">
-          Type <code className="text-[13px] font-medium text-foreground bg-muted px-1.5 py-0.5 rounded">WIPE ALL DATA</code> to
-          enable the button.
-        </p>
+      <section className="panel border-destructive/40">
+        <header className="panel-head justify-start rounded-t-2xl border-destructive/20 bg-destructive/5 text-destructive">
+          <TriangleAlert size={20} aria-hidden="true" />
+          <h2 className="section-title text-destructive">This cannot be undone</h2>
+        </header>
         <WipeForm />
-      </div>
+      </section>
     </div>
   )
 }

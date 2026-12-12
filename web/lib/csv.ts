@@ -1,3 +1,6 @@
+export const BULK_IMPORT_MAX_ROWS = 500
+export const IMPORT_LIMIT_MESSAGE = `Import is limited to ${BULK_IMPORT_MAX_ROWS} students at a time. Split the file and try again.`
+
 export type ParsedStudentRow = {
   fullName: string
   dateOfBirth: string | null
@@ -16,14 +19,15 @@ export function parseStudentCsv(text: string): ParsedStudentRow[] {
     throw new Error(`CSV row ${row}: ${reason}`)
   }
   const finishField = () => {
+    if (cells.length === 5) invalid('Expected at most 5 columns. Quote fields containing commas.')
     cells.push(field.trim())
     field = ''
     state = 'unquoted'
   }
   const finishRecord = () => {
     finishField()
-    if (cells.length > 5) invalid('Expected at most 5 columns. Quote fields containing commas.')
     if (cells.some(cell => cell.length > 0)) records.push(cells)
+    if (records.length > BULK_IMPORT_MAX_ROWS + 1) throw new Error(IMPORT_LIMIT_MESSAGE)
     cells = []
     row++
   }
@@ -57,6 +61,7 @@ export function parseStudentCsv(text: string): ParsedStudentRow[] {
 
   const first = records[0]?.[0]?.toLowerCase()
   if (first === 'full_name' || first === 'name') records.shift()
+  if (records.length > BULK_IMPORT_MAX_ROWS) throw new Error(IMPORT_LIMIT_MESSAGE)
   return records.map(cells => ({
     fullName: cells[0] ?? '',
     dateOfBirth: cells[1] || null,

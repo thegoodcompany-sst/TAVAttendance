@@ -1,11 +1,9 @@
-/* eslint-disable @typescript-eslint/no-explicit-any */
 import { cache } from 'react'
 import { createClient } from '@/lib/supabase/server'
-import { type AttendanceStatus } from '@/lib/status'
+import { collectById, pagesById } from './pages'
 import {
   summarizeByClass,
   yearWindowStart,
-  type ClassYearSummary,
   type YearHistoryRecord,
 } from '@/lib/student-year-summary'
 
@@ -16,69 +14,88 @@ export type StudentRow = {
   yearOfStudy: string | null
 }
 
-export const getAllStudents = cache(async (): Promise<StudentRow[]> => {
-  const supabase = await createClient()
-  const { data, error } = await supabase
-    .from('students')
-    .select('id, full_name, school, year_of_study')
-    .eq('is_active', true)
-    .order('full_name')
+type StudentRecord = {
+  id: string
+  full_name: string
+  school: string | null
+  year_of_study: string | null
+  student_results?: Omit<StudentResult, 'studentId'>[]
+}
 
-  if (error) {
-    throw new Error(`getAllStudents: ${error.message}`)
+async function activeStudents(withResults: boolean) {
+  const supabase = await createClient()
+  const students: StudentRow[] = []
+  const results: StudentResult[] = []
+  // A left embed keeps ungraded students. Each visible student has at most
+  // two subjects (023), so grades no longer share a centre-wide row cap.
+  const pages = pagesById<StudentRecord>('getAllStudents', after => {
+    const table = supabase.from('students')
+    const selected = withResults
+      ? table.select('id, full_name, school, year_of_study, student_results(subject, grade)', { count: 'exact' })
+      : table.select('id, full_name, school, year_of_study', { count: 'exact' })
+    let query = selected
+      .eq('is_active', true)
+      .order('id')
+      .limit(1000)
+    if (after) query = query.gt('id', after)
+    return query.returns<StudentRecord[]>()
+  })
+
+  for await (const rows of pages) {
+    for (const row of rows) {
+      students.push({ id: row.id, fullName: row.full_name, school: row.school, yearOfStudy: row.year_of_study })
+      for (const { subject, grade } of row.student_results ?? []) {
+        results.push({ studentId: row.id, subject, grade })
+      }
+    }
   }
 
-  return (data ?? []).map((s: any) => ({
-    id: s.id,
-    fullName: s.full_name,
-    school: s.school,
-    yearOfStudy: s.year_of_study,
-  }))
-})
+  // A stable sort preserves cursor order for equal names across pages.
+  students.sort((a, b) => a.fullName.localeCompare(b.fullName))
+  return { students, results }
+}
 
-export type ClassSummary = ClassYearSummary
+export const getAllStudents = cache(async () => (await activeStudents(false)).students)
+export const getStudentsWithResults = cache(() => activeStudents(true))
 
-export type AttendanceRecord = YearHistoryRecord
+type HistoryRow = {
+  id: string
+  status: YearHistoryRecord['status']
+  absence_informed: boolean | null
+  marked_at: string
+  session: { session_date: string; class: { id: string; name: string } }
+}
 
-/**
- * Staff student history over a rolling 12-month window (matches iOS
- * StudentDetailView). Aggregated client-side for by-class summary; recent
- * register is the same list (newest first). Study-space rows are excluded.
- */
-export async function getStudentYearHistory(studentId: string): Promise<AttendanceRecord[]> {
+export async function getStudentYearHistory(studentId: string): Promise<YearHistoryRecord[]> {
   const supabase = await createClient()
   const since = yearWindowStart()
-  const { data, error } = await supabase
-    .from('attendance_records')
-    .select('id, status, marked_at, absence_informed, session:sessions!inner(session_date, class:classes!inner(id, name, is_study_space))')
-    .eq('student_id', studentId)
-    // Exclude internal Study Space attendance from student history (migration 015).
-    .eq('session.class.is_study_space', false)
-    .gte('session.session_date', since)
-    .order('marked_at', { ascending: false })
-    // ~104 tuition sessions/year at Mon+Thu; 1000 leaves headroom for multi-class
-    // students and test_mode days (matches iOS fetch limit).
-    .limit(1000)
+  const rows = await collectById<HistoryRow>('getStudentYearHistory', after => {
+    let query = supabase
+      .from('attendance_records')
+      .select('id, status, marked_at, absence_informed, session:sessions!inner(session_date, class:classes!inner(id, name))', { count: 'exact' })
+      .eq('student_id', studentId)
+      .eq('session.class.is_study_space', false)
+      .gte('session.session_date', since)
+      .order('id')
+      .limit(1000)
+    if (after) query = query.gt('id', after)
+    return query.returns<HistoryRow[]>()
+  })
 
-  if (error) {
-    throw new Error(`getStudentYearHistory: ${error.message}`)
-  }
-
-  return (data ?? []).map((r: any) => ({
-    id: r.id,
-    status: r.status as AttendanceStatus,
-    absenceInformed: (r.absence_informed ?? null) as boolean | null,
-    markedAt: r.marked_at,
-    sessionDate: r.session?.session_date ?? '',
-    classId: r.session?.class?.id ?? '',
-    className: r.session?.class?.name ?? 'Unknown',
-  }))
+  return rows
+    .sort((a, b) => Date.parse(b.marked_at) - Date.parse(a.marked_at))
+    .map(row => ({
+      id: row.id,
+      status: row.status,
+      absenceInformed: row.absence_informed ?? null,
+      markedAt: row.marked_at,
+      sessionDate: row.session.session_date,
+      classId: row.session.class.id,
+      className: row.session.class.name,
+    }))
 }
 
-/** By-class summary derived from year history (prefer fetching history once in pages). */
-export function classSummaryFromHistory(records: AttendanceRecord[]): ClassSummary[] {
-  return summarizeByClass(records)
-}
+export { summarizeByClass as classSummaryFromHistory }
 
 export type StudentResult = {
   studentId: string
@@ -86,22 +103,16 @@ export type StudentResult = {
   grade: string
 }
 
-// Read-only surface for tutor-entered grades (migration 023). Entry is iOS-only.
-export async function getStudentResults(studentId?: string): Promise<StudentResult[]> {
+export async function getStudentResults(studentId: string): Promise<StudentResult[]> {
   const supabase = await createClient()
-  let query = supabase.from('student_results').select('student_id, subject, grade')
-  if (studentId) query = query.eq('student_id', studentId)
-  const { data, error } = await query
+  const { data, error } = await supabase
+    .from('student_results')
+    .select('subject, grade')
+    .eq('student_id', studentId)
+    .returns<Omit<StudentResult, 'studentId'>[]>()
 
-  if (error) {
-    throw new Error(`getStudentResults: ${error.message}`)
-  }
-
-  return (data ?? []).map((r: any) => ({
-    studentId: r.student_id,
-    subject: r.subject,
-    grade: r.grade,
-  }))
+  if (error) throw new Error(`getStudentResults: ${error.message}`)
+  return (data ?? []).map(({ subject, grade }) => ({ studentId, subject, grade }))
 }
 
 export async function getStudent(id: string) {
@@ -117,5 +128,3 @@ export async function getStudent(id: string) {
   }
   return data
 }
-
-// ── PDPA ────────────────────────────────────────────────────────────────

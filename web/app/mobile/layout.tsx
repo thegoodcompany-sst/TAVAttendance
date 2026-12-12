@@ -1,4 +1,4 @@
-import Link from 'next/link'
+import { Link } from '@/components/link'
 import { redirect } from 'next/navigation'
 import { ArrowUpRight } from 'lucide-react'
 import { getMobileProfile } from '@/lib/mobile-queries'
@@ -8,33 +8,49 @@ import { isDemoRequest } from '@/lib/demo/state'
 import { DemoBadge } from '@/components/demo/demo-badge'
 
 export default async function MobileLayout({ children }: { children: React.ReactNode }) {
-  const profile = await getMobileProfile()
+  const [profile, demo] = await Promise.all([getMobileProfile(), isDemoRequest()])
   if (!profile) redirect('/login?next=/mobile/classes')
-  if (profile?.role === 'parent') redirect('/parent')
-  if (profile?.role !== 'admin' && profile?.role !== 'tutor') redirect('/login')
-  const demo = await isDemoRequest()
+  if (profile.role === 'parent') redirect('/parent')
+  if (profile.role !== 'admin' && profile.role !== 'tutor') redirect('/login')
+  const isAdmin = profile.role === 'admin'
 
   return (
-    <div className="mobile-shell min-h-dvh bg-[linear-gradient(180deg,#eef4ff_0,#fffbf2_15rem,#fffbf2_100%)] pb-24">
-      <header className="sticky top-0 z-30 border-b border-white/50 bg-[#193775]/95 text-white shadow-[0_8px_30px_rgba(25,55,117,.16)] backdrop-blur-xl">
-        <div className="mx-auto flex h-16 max-w-2xl items-center justify-between px-4">
-          <div className="min-w-0">
-            <Link href="/mobile/classes" className="font-display text-xl font-semibold tracking-tight">TAVA roll call</Link>
-            <p className="truncate text-[11px] font-bold uppercase tracking-[.13em] text-blue-100">{profile.fullName} · {profile.role}</p>
-          </div>
-          <div className="flex items-center gap-1">
-            {demo && <DemoBadge tone="dark" />}
-            {profile.role === 'admin' && (
-              <Link href="/" aria-label="Open desktop dashboard" className="grid h-10 w-10 place-items-center rounded-xl text-blue-100 hover:bg-white/10 hover:text-white">
-                <ArrowUpRight size={19} />
+    <div className="min-h-dvh bg-surface pb-[calc(4.5rem+env(safe-area-inset-bottom))]">
+      <header className="border-b bg-white">
+        <div className="mx-auto flex max-w-3xl flex-wrap items-center gap-x-3 px-4 py-2 sm:px-6">
+          <Link href="/mobile/classes" className="min-w-0 flex-1 basis-32 rounded-lg py-1">
+            <span className="font-display text-lg font-bold tracking-tight">
+              <span className="text-brand">TAVA</span> Roll call
+            </span>
+            <span className="flex gap-1.5 text-xs text-muted-foreground">
+              <span className="truncate">{profile.fullName}</span>
+              <span className="shrink-0">· {isAdmin ? 'Admin' : 'Tutor'}</span>
+            </span>
+          </Link>
+          {demo && <div className="order-last w-full sm:order-none sm:w-auto"><DemoBadge /></div>}
+          <div className="ml-auto flex items-center gap-1">
+            {isAdmin && (
+              <Link
+                href="/"
+                aria-label="Open desktop dashboard"
+                title="Open desktop dashboard"
+                className="inline-flex min-h-11 min-w-11 items-center justify-center gap-1 rounded-lg text-sm font-semibold text-brand hover:bg-brand-soft sm:px-2"
+              >
+                <span className="hidden sm:inline">Dashboard</span>
+                <ArrowUpRight size={18} aria-hidden="true" />
               </Link>
             )}
             <SignOutButton />
           </div>
         </div>
       </header>
-      <main className="mx-auto max-w-2xl px-4 py-5">{children}</main>
-      <MobileNav isAdmin={profile.role === 'admin'} />
+      <main
+        key={profile.userId}
+        className="mx-auto max-w-3xl px-4 py-5 wrap-anywhere sm:px-6 sm:py-7 [&_:focus]:scroll-mb-[calc(5rem+env(safe-area-inset-bottom))]"
+      >
+        {children}
+      </main>
+      <MobileNav isAdmin={isAdmin} />
     </div>
   )
 }

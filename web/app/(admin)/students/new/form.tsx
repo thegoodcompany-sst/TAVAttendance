@@ -4,98 +4,84 @@ import { useState, useTransition } from 'react'
 import { useRouter } from 'next/navigation'
 import { UserPlus } from 'lucide-react'
 import { createStudent } from '@/app/actions/students'
-import { Button } from '@/components/ui/button'
 import { NricWarning } from '@/components/nric-warning'
-
-const inputClass =
-  'w-full rounded-lg border border-input bg-white px-3 py-2.5 text-sm shadow-xs focus:border-brand focus:outline-none focus:ring-2 focus:ring-brand/20 transition-shadow'
 
 export function NewStudentForm({ returnPath = '/students' }: { returnPath?: string }) {
   const router = useRouter()
-  const [fullName, setFullName] = useState('')
-  const [dateOfBirth, setDateOfBirth] = useState('')
-  const [school, setSchool] = useState('')
-  const [yearOfStudy, setYearOfStudy] = useState('')
-  const [notes, setNotes] = useState('')
   const [consent, setConsent] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const [isPending, startTransition] = useTransition()
 
-  const handleSubmit = (e: React.FormEvent) => {
-    e.preventDefault()
+  function handleSubmit(event: React.FormEvent<HTMLFormElement>) {
+    event.preventDefault()
+    if (isPending || !consent) return
+    const form = new FormData(event.currentTarget)
+    const field = (name: string) => String(form.get(name) ?? '')
     setError(null)
     startTransition(async () => {
-      const { error } = await createStudent(
-        {
-          fullName,
-          dateOfBirth: dateOfBirth || null,
-          school,
-          yearOfStudy,
-          notes,
-        },
-        consent
-      )
-      if (error) {
-        setError(error)
-      } else {
-        router.push(returnPath)
-        router.refresh()
+      try {
+        const { error } = await createStudent({
+          fullName: field('fullName'),
+          dateOfBirth: field('dob') || null,
+          yearOfStudy: field('year'),
+          school: field('school'),
+          notes: field('notes'),
+        }, consent)
+        if (error) setError(error)
+        else {
+          router.push(returnPath)
+          router.refresh()
+        }
+      } catch {
+        setError('We couldn’t confirm the save. Check the student list before trying again.')
       }
     })
   }
 
   return (
-    <form onSubmit={handleSubmit} className="space-y-5">
-      <div className="space-y-1.5">
-        <label className="text-sm font-medium" htmlFor="fullName">Full name</label>
-        <input id="fullName" required value={fullName} onChange={e => setFullName(e.target.value)} className={inputClass} placeholder="e.g. Tan Wei Lin" />
-      </div>
-
-      <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-        <div className="space-y-1.5">
-          <label className="text-sm font-medium" htmlFor="dob">Date of birth</label>
-          <input id="dob" type="date" value={dateOfBirth} onChange={e => setDateOfBirth(e.target.value)} className={inputClass} />
+    <form method="post" onSubmit={handleSubmit} autoComplete="off">
+      <fieldset className="min-w-0 space-y-5" disabled={isPending}>
+        <div>
+          <label className="field-label" htmlFor="fullName">Full name</label>
+          <input id="fullName" name="fullName" required className="field" />
         </div>
-        <div className="space-y-1.5">
-          <label className="text-sm font-medium" htmlFor="year">Year of study</label>
-          <input id="year" value={yearOfStudy} onChange={e => setYearOfStudy(e.target.value)} className={inputClass} placeholder="e.g. Sec 2" />
+        <div className="grid gap-4 sm:grid-cols-2">
+          <div className="min-w-0">
+            <label className="field-label" htmlFor="dob">Date of birth</label>
+            <input id="dob" name="dob" type="date" className="field min-w-0" />
+          </div>
+          <div>
+            <label className="field-label" htmlFor="year">Year of study</label>
+            <input id="year" name="year" placeholder="e.g. Sec 2" className="field" />
+          </div>
         </div>
-      </div>
+        <div>
+          <label className="field-label" htmlFor="school">School</label>
+          <input id="school" name="school" className="field" />
+        </div>
+        <div>
+          <label className="field-label" htmlFor="notes">Notes</label>
+          <textarea id="notes" name="notes" rows={3} className="field" aria-describedby="nric-warning" />
+          <NricWarning />
+        </div>
+        <label className="flex cursor-pointer items-start gap-3 rounded-xl bg-brand-soft p-4 text-sm text-brand-ink">
+          <input
+            type="checkbox"
+            required
+            checked={consent}
+            onChange={e => setConsent(e.target.checked)}
+            className="size-5 shrink-0 accent-brand"
+          />
+          I confirm that a parent or guardian has consented to the collection of this child’s data.
+        </label>
 
-      <div className="space-y-1.5">
-        <label className="text-sm font-medium" htmlFor="school">School</label>
-        <input id="school" value={school} onChange={e => setSchool(e.target.value)} className={inputClass} placeholder="e.g. Raffles Institution" />
-      </div>
+        {error && <p role="alert" className="notice notice-error">{error}</p>}
 
-      <div className="space-y-1.5">
-        <label className="text-sm font-medium" htmlFor="notes">Notes</label>
-        <textarea id="notes" rows={3} value={notes} onChange={e => setNotes(e.target.value)} className={inputClass} placeholder="Optional" />
-        <NricWarning />
-      </div>
-
-      {/* Consent attestation gate */}
-      <label className="flex items-start gap-3 rounded-xl border border-border bg-surface px-4 py-3 cursor-pointer">
-        <input
-          type="checkbox"
-          checked={consent}
-          onChange={e => setConsent(e.target.checked)}
-          className="mt-0.5 h-4 w-4 rounded border-input accent-brand"
-        />
-        <span className="text-sm text-foreground">
-          Parent/guardian consent obtained for collection of this child&apos;s data.
-        </span>
-      </label>
-
-      {error && (
-        <p className="text-sm text-destructive bg-destructive/5 border border-destructive/20 rounded-lg px-3 py-2.5">
-          {error}
-        </p>
-      )}
-
-      <Button type="submit" className="w-full gap-2" disabled={isPending || !consent}>
-        <UserPlus size={15} />
-        {isPending ? 'Saving…' : 'Add student'}
-      </Button>
+        <button className="btn btn-primary w-full" type="submit" disabled={isPending || !consent}>
+          <UserPlus size={17} aria-hidden />
+          {isPending ? 'Saving…' : 'Add student'}
+        </button>
+      </fieldset>
     </form>
   )
 }

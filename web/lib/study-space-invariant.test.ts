@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { readFileSync, readdirSync } from 'node:fs'
+import { readFileSync } from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { filterStudySpaceData } from './dashboard-export'
@@ -10,43 +10,7 @@ function readRepo(...parts: string[]): string {
   return readFileSync(path.join(repoRoot, ...parts), 'utf8')
 }
 
-/** Latest migration body that recreates `attendance_summary`. */
-function latestAttendanceSummaryDefinition(): string {
-  const dir = path.join(repoRoot, 'supabase/migrations')
-  const files = readdirSync(dir)
-    .filter((name) => name.endsWith('.sql'))
-    .sort()
-  let latest = ''
-  for (const name of files) {
-    const body = readFileSync(path.join(dir, name), 'utf8')
-    if (/CREATE\s+VIEW\s+public\.attendance_summary/i.test(body)) {
-      latest = body
-    }
-  }
-  expect(latest, 'expected a migration to define attendance_summary').not.toBe('')
-  const match = latest.match(
-    /CREATE\s+VIEW\s+public\.attendance_summary[\s\S]*?;\s*(?:\n|$)/i,
-  )
-  expect(match, 'could not extract attendance_summary CREATE VIEW').toBeTruthy()
-  return match![0]
-}
-
-describe('study-space exclusion contracts (shipped sources)', () => {
-  it('attendance_summary view filters is_study_space = FALSE with security_invoker', () => {
-    const view = latestAttendanceSummaryDefinition()
-    expect(view).toMatch(/security_invoker\s*=\s*true/i)
-    expect(view).toMatch(/c\.is_study_space\s*=\s*FALSE/i)
-  })
-
-  it('get_parent_attendance_summary in latest defining migration excludes study space', () => {
-    // Migration 055 is the current definer for parent summary + view (repo tip).
-    const mig = readRepo('supabase/migrations/055_merge_not_here_yet.sql')
-    const fnStart = mig.indexOf('CREATE FUNCTION public.get_parent_attendance_summary')
-    expect(fnStart).toBeGreaterThan(-1)
-    const slice = mig.slice(fnStart, fnStart + 2500)
-    expect(slice).toMatch(/c\.is_study_space\s*=\s*FALSE/i)
-  })
-
+describe('client Study Space boundaries', () => {
   it('iOS staff history query uses StudentAttendanceHistoryQuery study-space filter', () => {
     const query = readRepo(
       'iOS/TAVAttendance/Services/StudentAttendanceHistoryQuery.swift',

@@ -1,43 +1,24 @@
-import type { Metadata } from "next";
-import { Lato, Fredoka, Geist_Mono } from "next/font/google";
-import "./globals.css";
+import type { Metadata } from 'next'
+import { DM_Sans } from 'next/font/google'
+import './globals.css'
 
-// Body / UI face — exact match to the tava.sg marketing site.
-const lato = Lato({
-  variable: "--font-sans",
-  subsets: ["latin"],
-  weight: ["400", "700", "900"],
-});
-
-// Display face — bubbly, rounded; closest legible match to TAVA's hand-drawn
-// marker headers. Used only on titles, headers, and the wordmark.
-const fredoka = Fredoka({
-  variable: "--font-display",
-  subsets: ["latin"],
-  weight: ["500", "600", "700"],
-});
-
-const geistMono = Geist_Mono({
-  variable: "--font-geist-mono",
-  subsets: ["latin"],
-});
+const dmSans = DM_Sans({
+  variable: '--font-dm-sans',
+  subsets: ['latin'],
+  display: 'swap',
+  preload: false,
+})
 
 export const metadata: Metadata = {
-  title: "TAVA Attendance",
-  description: "Admin dashboard for TAVA study centre attendance",
-};
+  title: { default: 'TAVA Attendance', template: '%s · TAVA Attendance' },
+  description: 'Attendance, class registers and family updates for the TAVA tuition centre.',
+  robots: { index: false, follow: false },
+}
 
-export default function RootLayout({
-  children,
-}: Readonly<{
-  children: React.ReactNode;
-}>) {
+export default function RootLayout({ children }: { children: React.ReactNode }) {
   return (
-    <html
-      lang="en"
-      className={`${lato.variable} ${fredoka.variable} ${geistMono.variable} h-full antialiased`}
-    >
-      <body className="min-h-full flex flex-col font-sans">{children}</body>
+    <html lang="en-SG" className={dmSans.variable}>
+      <body>{children}</body>
     </html>
-  );
+  )
 }

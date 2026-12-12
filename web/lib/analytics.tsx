@@ -1,23 +1,12 @@
 'use client'
 
-import { useEffect, useState } from 'react'
+import { useEffect } from 'react'
 import { usePathname } from 'next/navigation'
-import { createClient } from '@/lib/supabase/client'
+import { type AppEvent, errorNames, isAppEvent, MAX_EVENTS, screenName } from './analytics-events'
 
-type EventType = 'screen_view' | 'tap' | 'error' | 'crash' | 'ops' | 'latency'
-type PropertyValue = string | number | boolean | null
-
-type EventInput = {
-  eventType: EventType
-  name: string
-  properties?: Record<string, PropertyValue>
-}
-
-type Enqueue = (event: EventInput) => void
+type Enqueue = (event: AppEvent) => void
 
 let activeEnqueue: Enqueue | null = null
-
-const UUID = /[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}/gi
 
 declare global {
   interface Window {
@@ -25,71 +14,43 @@ declare global {
   }
 }
 
-function normalisePath(path: string): string {
-  return path.replace(UUID, '{id}').replace(/\/\d+(?=\/|$)/g, '/{id}')
-}
-
 export function redactAnalyticsText(value: unknown): string {
-  // Browser/runtime error messages can echo submitted form values. Analytics
-  // needs the failure category, not the potentially personal description.
-  if (value instanceof Error) return value.name.slice(0, 80)
-  if (value && typeof value === 'object') return value.constructor?.name?.slice(0, 80) || 'Error'
-  return value == null ? 'UnknownError' : `${typeof value}Error`
+  return value instanceof Error && errorNames.has(value.name) ? value.name : 'Error'
 }
 
-export function trackAnalyticsEvent(event: EventInput) {
+export function trackAnalyticsEvent(event: AppEvent) {
   activeEnqueue?.(event)
 }
 
-export function AnalyticsCapture({
-  enabled,
-  userId,
-  role,
-}: {
-  enabled: boolean
-  userId: string
-  role: string
-}) {
+export function AnalyticsCapture({ enabled, userId }: { enabled: boolean; userId: string }) {
   const pathname = usePathname()
-  const [sessionId] = useState(() => crypto.randomUUID())
 
   useEffect(() => {
-    if (!enabled) return
+    if (!enabled || !globalThis.crypto?.randomUUID) return
 
-    const queue: Array<Record<string, unknown>> = []
-    const supabase = createClient()
-    let draining = false
-
-    const drain = async () => {
-      if (draining) return
-      draining = true
-      try {
-        do {
-          const batch = queue.splice(0, 100)
-          if (batch.length > 0) {
-            await supabase.rpc('submit_app_events', { p_events: batch })
-          }
-        } while (queue.length > 0)
-      } catch {
-        queue.splice(0)
-      } finally {
-        draining = false
-        if (queue.length > 0) void drain()
-      }
+    const session = crypto.randomUUID()
+    const queue: AppEvent[] = []
+    const drain = () => {
+      if (!queue.length) return
+      const body = JSON.stringify({ owner: userId, session, events: queue })
+      queue.length = 0
+      void fetch('/api/events', {
+        method: 'POST',
+        mode: 'same-origin',
+        redirect: 'error',
+        referrerPolicy: 'origin',
+        keepalive: true,
+        headers: { 'Content-Type': 'application/json' },
+        body,
+      }).catch(() => {})
     }
 
-    const enqueue: Enqueue = ({ eventType, name, properties = {} }) => {
-      queue.push({
-        user_id: userId,
-        role,
-        platform: 'web',
-        app_version: process.env.NEXT_PUBLIC_APP_VERSION ?? null,
-        session_id: sessionId,
-        event_type: eventType,
-        name,
-        properties,
-        device: navigator.platform || null,
-      })
+    const enqueue: Enqueue = ({ eventType, name, properties }) => {
+      const event = { eventType, name, properties: { ...properties } }
+      if (typeof properties.screen === 'string') event.properties.screen = screenName(properties.screen)
+      if (!isAppEvent(event)) return
+      queue.push(event)
+      if (queue.length === MAX_EVENTS) drain()
     }
 
     activeEnqueue = enqueue
@@ -97,26 +58,23 @@ export function AnalyticsCapture({
 
     const interval = window.setInterval(drain, 15_000)
     const onVisibility = () => {
-      if (document.visibilityState === 'hidden') void drain()
+      if (document.visibilityState === 'hidden') drain()
     }
     const onClick = (event: MouseEvent) => {
       const element = event.target instanceof Element
-        ? event.target.closest<HTMLElement>('[data-analytics],button,a')
+        ? event.target.closest<HTMLElement>('button,a')
         : null
       if (!element) return
 
-      let label = element.dataset.analytics
-      if (!label && element instanceof HTMLAnchorElement) {
-        label = `route:${normalisePath(new URL(element.href, location.href).pathname)}`
-      }
-      if (!label && element instanceof HTMLButtonElement) label = `type:${element.type}`
-      if (!label) return
-
-      enqueue({
-        eventType: 'tap',
-        name: `${element.tagName.toLowerCase()}:${label.slice(0, 80)}`,
-        properties: { path: normalisePath(location.pathname) },
-      })
+      let name
+      if (element instanceof HTMLAnchorElement) {
+        name = element.dataset.analytics === 'result-slip-file'
+          ? 'a:result-slip-file'
+          : `a:route:${screenName(element.pathname)}`
+      } else if (element instanceof HTMLButtonElement) {
+        name = `button:type:${element.type}`
+      } else return
+      enqueue({ eventType: 'tap', name, properties: { path: screenName(location.pathname) } })
     }
     const onError = (event: ErrorEvent) => {
       enqueue({
@@ -129,12 +87,13 @@ export function AnalyticsCapture({
       enqueue({
         eventType: 'error',
         name: 'unhandled_rejection',
-        properties: { message: redactAnalyticsText(event.reason), screen: normalisePath(location.pathname) },
+        properties: { message: redactAnalyticsText(event.reason), screen: screenName(location.pathname) },
       })
     }
 
     document.addEventListener('visibilitychange', onVisibility)
     document.addEventListener('click', onClick)
+    window.addEventListener('pagehide', drain)
     window.addEventListener('error', onError)
     window.addEventListener('unhandledrejection', onRejection)
 
@@ -142,12 +101,13 @@ export function AnalyticsCapture({
       window.clearInterval(interval)
       document.removeEventListener('visibilitychange', onVisibility)
       document.removeEventListener('click', onClick)
+      window.removeEventListener('pagehide', drain)
       window.removeEventListener('error', onError)
       window.removeEventListener('unhandledrejection', onRejection)
       if (activeEnqueue === enqueue) activeEnqueue = null
-      void drain()
+      queue.length = 0
     }
-  }, [enabled, role, sessionId, userId])
+  }, [enabled, userId])
 
   useEffect(() => {
     if (!enabled) return
@@ -159,10 +119,10 @@ export function AnalyticsCapture({
     window.__tavaNavigationStart = undefined
     trackAnalyticsEvent({
       eventType: 'screen_view',
-      name: normalisePath(pathname),
+      name: screenName(pathname),
       properties: { load_ms: Math.max(0, Math.round(loadMs)) },
     })
-  }, [enabled, pathname])
+  }, [enabled, pathname, userId])
 
   return null
 }

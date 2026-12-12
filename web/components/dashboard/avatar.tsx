@@ -1,44 +1,27 @@
 import { cn, initials } from '@/lib/utils'
 
-const PALETTE = [
-  'bg-blue-100 text-blue-700',
-  'bg-indigo-100 text-indigo-700',
-  'bg-emerald-100 text-emerald-700',
-  'bg-amber-100 text-amber-700',
-  'bg-rose-100 text-rose-700',
-  'bg-brand-soft text-brand-ink',
+const colors = [
+  'bg-blue-100 text-blue-800',
+  'bg-violet-100 text-violet-800',
+  'bg-emerald-100 text-emerald-800',
+  'bg-amber-100 text-amber-900',
+  'bg-rose-100 text-rose-800',
 ]
 
-function colorFor(name: string) {
-  const code = name.split('').reduce((acc, c) => acc + c.charCodeAt(0), 0)
-  return PALETTE[code % PALETTE.length]
-}
+const sizes = { sm: 'size-8 text-xs', md: 'size-10 text-sm', lg: 'size-12 text-base' }
 
-type AvatarProps = {
+export function Avatar({ name, size = 'md', className }: {
   name: string
-  size?: 'sm' | 'md' | 'lg'
+  size?: keyof typeof sizes
   className?: string
-}
-
-export function Avatar({ name, size = 'md', className }: AvatarProps) {
-  const sizeClass =
-    size === 'sm' ? 'w-8 h-8 text-xs' :
-    size === 'lg' ? 'w-12 h-12 text-base' :
-    'w-10 h-10 text-sm'
-
+}) {
+  const color = (name.charCodeAt(0) + name.length) % colors.length
   return (
-    <div
-      // A11Y-05: announce the full name to screen readers, not the initials.
-      role="img"
-      aria-label={name}
-      className={cn(
-        'rounded-full flex items-center justify-center font-semibold flex-shrink-0',
-        colorFor(name),
-        sizeClass,
-        className
-      )}
+    <span
+      aria-hidden="true"
+      className={cn('inline-flex shrink-0 items-center justify-center rounded-full font-bold', colors[color] ?? colors[0], sizes[size], className)}
     >
-      <span aria-hidden="true">{initials(name)}</span>
-    </div>
+      {initials(name)}
+    </span>
   )
 }

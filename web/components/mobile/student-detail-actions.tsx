@@ -1,72 +1,155 @@
 'use client'
 
-import { useState, useTransition } from 'react'
+import { useOptimistic, useState } from 'react'
 import { useRouter } from 'next/navigation'
+import { Pencil } from 'lucide-react'
 import { deactivateStudent, deleteStudentResult, saveStudentResult, updateStudent } from '@/app/actions/mobile'
+import { DeactivateButton } from './deactivate-button'
+import { useActionFeedback } from '@/components/use-action-feedback'
+import { NricWarning } from '@/components/nric-warning'
+import type { StudentResult } from '@/lib/queries/students'
 
-const grades = ['AL1','AL2','AL3','AL4','AL5','AL6','AL7','AL8','A1','A2','B3','B4','C5','C6','D7','E8','F9']
-const field = 'min-h-12 w-full rounded-2xl border border-input bg-white px-3 text-base outline-none focus:ring-2 focus:ring-brand/20'
+const grades = ['AL1', 'AL2', 'AL3', 'AL4', 'AL5', 'AL6', 'AL7', 'AL8', 'A1', 'A2', 'B3', 'B4', 'C5', 'C6', 'D7', 'E8', 'F9']
 
-export function StudentDetailActions({ student, initialResults, isAdmin }: {
-  student: { id: string; full_name: string; school: string | null; year_of_study: string | null; notes: string | null }
-  initialResults: { subject: 'Math' | 'English'; grade: string }[]
+type Student = {
+  id: string
+  full_name: string
+  school: string | null
+  year_of_study: string | null
+  notes: string | null
+}
+
+type StudentDetailProps = {
+  student: Student
+  initialResults: StudentResult[]
   isAdmin: boolean
-}) {
+}
+
+export function StudentDetailActions({ student, initialResults, isAdmin }: StudentDetailProps) {
   const router = useRouter()
   const [editing, setEditing] = useState(false)
-  const [fullName, setFullName] = useState(student.full_name)
-  const [school, setSchool] = useState(student.school ?? '')
-  const [yearOfStudy, setYearOfStudy] = useState(student.year_of_study ?? '')
-  const [notes, setNotes] = useState(student.notes ?? '')
-  const [results, setResults] = useState(new Map(initialResults.map(result => [result.subject, result.grade])))
-  const [error, setError] = useState<string | null>(null)
-  const [isPending, startTransition] = useTransition()
+  const [results, setResults] = useOptimistic(new Map(initialResults.map(result => [result.subject, result.grade])))
+  const [saving, setSaving] = useState<'grade' | 'record' | 'deactivate'>('record')
+  const { pending: isPending, error, run, clearError } = useActionFeedback(
+    'We couldn’t confirm the change. Check the student record before trying again.',
+  )
 
-  function saveStudent() {
-    startTransition(async () => {
-      const result = await updateStudent(student.id, { fullName, school, yearOfStudy, notes })
-      if (result.error) return setError(result.error)
-      setEditing(false)
-      router.refresh()
+  function saveStudent(event: React.FormEvent<HTMLFormElement>) {
+    event.preventDefault()
+    const form = new FormData(event.currentTarget)
+    setSaving('record')
+    run(async () => {
+      const result = await updateStudent(student.id, {
+        fullName: String(form.get('fullName')),
+        school: String(form.get('school')),
+        yearOfStudy: String(form.get('yearOfStudy')),
+        notes: String(form.get('notes')),
+      })
+      if (!result.error) setEditing(false)
+      return result
     })
   }
 
-  function changeGrade(subject: 'Math' | 'English', grade: string) {
-    const before = results.get(subject)
-    setResults(current => new Map(current).set(subject, grade))
-    startTransition(async () => {
-      const result = grade ? await saveStudentResult(student.id, subject, grade) : await deleteStudentResult(student.id, subject)
-      if (result.error) {
-        setError(result.error)
-        setResults(current => { const next = new Map(current); if (before) next.set(subject, before); else next.delete(subject); return next })
-      }
+  function changeGrade(subject: StudentResult['subject'], grade: string) {
+    setSaving('grade')
+    run(async () => {
+      setResults(new Map(results).set(subject, grade))
+      return grade
+        ? saveStudentResult(student.id, subject, grade)
+        : deleteStudentResult(student.id, subject)
     })
   }
 
   function deactivate() {
-    if (!window.confirm(`Deactivate ${student.full_name}? Their attendance history will be preserved.`)) return
-    startTransition(async () => {
+    setSaving('deactivate')
+    run(async () => {
       const result = await deactivateStudent(student.id)
-      if (result.error) return setError(result.error)
-      router.push('/mobile/students')
-      router.refresh()
+      if (!result.error) router.replace('/mobile/students')
+      return result
     })
   }
 
-  return <div className="space-y-4">
-    <section className="rounded-[1.5rem] border border-brand/10 bg-white p-5 shadow-card">
-      <div className="mb-4"><p className="text-xs font-black uppercase tracking-[.14em] text-brand/60">Current grades</p><p className="mt-1 text-sm text-muted-foreground">Changes save immediately.</p></div>
-      <div className="grid grid-cols-2 gap-3">{(['Math', 'English'] as const).map(subject => <label key={subject} className="space-y-1.5"><span className="text-sm font-bold">{subject}</span><select value={results.get(subject) ?? ''} onChange={event => changeGrade(subject, event.target.value)} disabled={isPending} className={field}><option value="">No grade</option>{grades.map(grade => <option key={grade}>{grade}</option>)}</select></label>)}</div>
-    </section>
+  return (
+    <div className="space-y-4">
+      <section className="panel panel-body">
+        <h2 className="section-title">Current grades</h2>
+        <p className="mt-1 text-sm text-muted-foreground" role="status">
+          {isPending && saving === 'grade' ? 'Saving grade…' : 'Changes save immediately.'}
+        </p>
+        <div className="mt-4 grid grid-cols-2 gap-3">
+          {(['Math', 'English'] as const).map(subject => (
+            <label key={subject} className="min-w-0">
+              <span className="field-label">{subject}</span>
+              <select
+                value={results.get(subject) ?? ''}
+                onChange={event => changeGrade(subject, event.target.value)}
+                disabled={isPending}
+                className="field"
+              >
+                <option value="">No grade</option>
+                {grades.map(grade => <option key={grade}>{grade}</option>)}
+              </select>
+            </label>
+          ))}
+        </div>
+      </section>
 
-    {isAdmin && <section className="rounded-[1.5rem] border border-brand/10 bg-white p-5 shadow-card">
-      {!editing ? <div className="flex gap-2"><button onClick={() => setEditing(true)} className="min-h-12 flex-1 rounded-2xl bg-brand text-sm font-black text-white">Edit student</button><button onClick={deactivate} disabled={isPending} className="min-h-12 rounded-2xl border border-red-200 bg-red-50 px-4 text-sm font-black text-red-700">Deactivate</button></div> : <div className="space-y-3">
-        <label className="block space-y-1"><span className="text-sm font-bold">Full name</span><input value={fullName} onChange={event => setFullName(event.target.value)} className={field} /></label>
-        <div className="grid grid-cols-2 gap-3"><label className="space-y-1"><span className="text-sm font-bold">School</span><input value={school} onChange={event => setSchool(event.target.value)} className={field} /></label><label className="space-y-1"><span className="text-sm font-bold">Year</span><input value={yearOfStudy} onChange={event => setYearOfStudy(event.target.value)} className={field} /></label></div>
-        <label className="block space-y-1"><span className="text-sm font-bold">Notes</span><textarea value={notes} onChange={event => setNotes(event.target.value)} rows={3} className={`${field} py-3`} /><span className="text-xs text-muted-foreground">Do not include NRIC/FIN.</span></label>
-        <div className="flex gap-2"><button onClick={() => setEditing(false)} className="min-h-12 flex-1 rounded-2xl border border-input text-sm font-black">Cancel</button><button onClick={saveStudent} disabled={isPending} className="min-h-12 flex-1 rounded-2xl bg-brand text-sm font-black text-white">{isPending ? 'Saving…' : 'Save'}</button></div>
-      </div>}
-    </section>}
-    {error && <p role="alert" className="rounded-xl border border-red-200 bg-red-50 px-3 py-2 text-sm text-red-700">{error}</p>}
-  </div>
+      {isAdmin && (editing ? (
+        <form onSubmit={saveStudent} className="panel panel-body space-y-4">
+          <h2 className="section-title">Edit student</h2>
+          <fieldset disabled={isPending} className="grid min-w-0 gap-4 sm:grid-cols-2">
+            <label className="col-span-full">
+              <span className="field-label">Full name</span>
+              <input className="field" name="fullName" defaultValue={student.full_name} required />
+            </label>
+            <label>
+              <span className="field-label">School</span>
+              <input className="field" name="school" defaultValue={student.school ?? ''} />
+            </label>
+            <label>
+              <span className="field-label">Year of study</span>
+              <input className="field" name="yearOfStudy" defaultValue={student.year_of_study ?? ''} />
+            </label>
+            <div className="col-span-full">
+              <label htmlFor="student-notes" className="field-label">Notes</label>
+              <textarea
+                id="student-notes"
+                aria-describedby="nric-warning"
+                className="field"
+                name="notes"
+                defaultValue={student.notes ?? ''}
+                rows={3}
+              />
+              <NricWarning />
+            </div>
+          </fieldset>
+          <div className="flex flex-wrap gap-3">
+            <button
+              type="button"
+              onClick={() => { setEditing(false); clearError() }}
+              disabled={isPending}
+              className="btn btn-secondary grow"
+            >
+              Cancel
+            </button>
+            <button disabled={isPending} className="btn btn-primary grow">{isPending && saving === 'record' ? 'Saving…' : 'Save changes'}</button>
+          </div>
+        </form>
+      ) : (
+        <div className="flex flex-wrap gap-3">
+          <button
+            type="button"
+            onClick={() => { setEditing(true); clearError() }}
+            disabled={isPending}
+            className="btn btn-secondary grow"
+          >
+            <Pencil size={16} aria-hidden="true" /> Edit student
+          </button>
+          <DeactivateButton kind="student" name={student.full_name} disabled={isPending} onConfirm={deactivate} />
+        </div>
+      ))}
+      {isPending && saving === 'deactivate' && <p role="status">Deactivating student…</p>}
+      {error && <p role="alert" className="notice notice-error">{error}</p>}
+    </div>
+  )
 }

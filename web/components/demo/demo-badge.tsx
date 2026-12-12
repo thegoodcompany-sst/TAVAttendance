@@ -1,62 +1,43 @@
 'use client'
 
 import { useState, useTransition } from 'react'
-import { useRouter } from 'next/navigation'
 import { resetDemoMode } from '@/app/actions/demo'
 
-/** Small "Demo" pill with a reset control. Rendered only in demo mode. */
-export function DemoBadge({ tone = 'light' }: { tone?: 'light' | 'dark' }) {
-  const router = useRouter()
+export function DemoBadge() {
   const [pending, startTransition] = useTransition()
   const [confirming, setConfirming] = useState(false)
+  const [error, setError] = useState<string | null>(null)
 
-  const reset = () => {
+  function reset() {
     startTransition(async () => {
-      await resetDemoMode()
-      setConfirming(false)
-      router.refresh()
+      try {
+        const result = await resetDemoMode()
+        setError(result.error)
+        setConfirming(false)
+      } catch {
+        setError('The demo couldn’t reset. Try again.')
+      }
     })
   }
 
-  const pill = tone === 'dark'
-    ? 'bg-amber-300/20 text-amber-100 ring-amber-200/40'
-    : 'bg-amber-100 text-amber-800 ring-amber-300'
-
   return (
-    <div className="flex items-center gap-1.5" data-testid="demo-badge">
-      <span
-        className={`rounded-full px-2 py-0.5 text-[11px] font-semibold uppercase tracking-wide ring-1 ${pill}`}
-        title="Demo mode: invented data, stored only on this device. Nothing is saved to TAVA."
-      >
-        Demo
-      </span>
+    <div className="flex flex-wrap items-center gap-x-2 text-xs font-semibold" data-testid="demo-badge">
+      <span title="Sample data only" className="rounded-md bg-amber-100 px-2.5 py-1 text-amber-950">Demo</span>
       {confirming ? (
-        <span className="flex items-center gap-1 text-xs">
-          <button
-            type="button"
-            onClick={reset}
-            disabled={pending}
-            className="rounded-md bg-amber-500 px-2 py-0.5 font-medium text-white hover:bg-amber-600 disabled:opacity-60"
-          >
+        <>
+          <button type="button" className="min-h-10 rounded-md text-destructive hover:underline" disabled={pending} onClick={reset}>
             {pending ? 'Resetting…' : 'Reset'}
           </button>
-          <button
-            type="button"
-            onClick={() => setConfirming(false)}
-            className={tone === 'dark' ? 'text-blue-100 hover:text-white' : 'text-muted-foreground hover:text-foreground'}
-          >
+          <button type="button" className="min-h-10 rounded-md text-muted-foreground hover:underline" disabled={pending} onClick={() => setConfirming(false)}>
             Cancel
           </button>
-        </span>
+        </>
       ) : (
-        <button
-          type="button"
-          onClick={() => setConfirming(true)}
-          className={`text-xs underline-offset-2 hover:underline ${tone === 'dark' ? 'text-blue-100 hover:text-white' : 'text-muted-foreground hover:text-foreground'}`}
-        >
+        <button type="button" className="min-h-10 rounded-md text-muted-foreground hover:underline" onClick={() => setConfirming(true)}>
           Reset demo
         </button>
       )}
+      {error && <p role="alert" className="w-full text-destructive">{error}</p>}
     </div>
   )
 }

@@ -2,16 +2,16 @@
 
 import { revalidatePath } from 'next/cache'
 import { requireAdmin } from '@/lib/admin'
-import { isFeatureEnabled } from '@/lib/feature-flags'
+import { hasFeature } from '@/lib/feature-flags'
 import { normalizeNfcChipUid } from '@/lib/nfc-chip-uid'
 
 export async function pairNfcChip(
   studentId: string,
   chipUid: string
 ): Promise<{ error: string | null; suffix: string | null }> {
-  const { error: authErr, supabase } = await requireAdmin()
+  const { error: authErr, supabase, enabledFlags } = await requireAdmin()
   if (authErr) return { error: authErr, suffix: null }
-  if (!(await isFeatureEnabled('nfc_sign_in'))) {
+  if (!hasFeature(enabledFlags, 'nfc_sign_in')) {
     return { error: 'NFC sign-in is disabled.', suffix: null }
   }
 
@@ -34,9 +34,9 @@ export async function pairNfcChip(
 export async function revokeNfcChip(
   studentId: string
 ): Promise<{ error: string | null }> {
-  const { error: authErr, supabase } = await requireAdmin()
+  const { error: authErr, supabase, enabledFlags } = await requireAdmin()
   if (authErr) return { error: authErr }
-  if (!(await isFeatureEnabled('nfc_sign_in'))) {
+  if (!hasFeature(enabledFlags, 'nfc_sign_in')) {
     return { error: 'NFC sign-in is disabled.' }
   }
 

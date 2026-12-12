@@ -2,28 +2,30 @@ import { getPendingCorrections } from '@/lib/queries/pdpa'
 import { CorrectionRow } from './correction-row'
 import { PageHeader } from '@/components/dashboard/page-header'
 
+export const metadata = { title: 'Correction requests' }
 export const dynamic = 'force-dynamic'
 
 export default async function CorrectionsPage() {
   const requests = await getPendingCorrections()
 
   return (
-    <div className="max-w-4xl mx-auto space-y-6">
+    <div className="page-stack max-w-4xl">
       <PageHeader
         title="Correction requests"
-        subtitle={`${requests.length} pending request${requests.length !== 1 ? 's' : ''} (PDPA s22)`}
+        subtitle="Review proposed changes to student records under section 22 of the PDPA."
       />
-
       {requests.length === 0 ? (
-        <div className="bg-white rounded-3xl p-12 text-center shadow-card">
-          <p className="text-sm text-muted-foreground">No pending correction requests.</p>
-        </div>
+        <div className="panel empty-state">No correction requests are waiting for review.</div>
       ) : (
-        <div className="space-y-3">
-          {requests.map(req => (
-            <CorrectionRow key={req.id} request={req} />
+        <section className="space-y-3">
+          <h2 className="section-title">{requests.length} pending</h2>
+          {requests.map(({ id, studentName, currentValue, requestedValue, createdAt, fieldName }) => (
+            <CorrectionRow
+              key={id}
+              request={{ id, studentName, currentValue, requestedValue, createdAt, fieldName }}
+            />
           ))}
-        </div>
+        </section>
       )}
     </div>
   )

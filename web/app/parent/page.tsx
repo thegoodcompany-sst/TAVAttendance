@@ -1,87 +1,99 @@
-import Link from 'next/link'
-import { isFeatureEnabled } from '@/lib/feature-flags'
-import { getParentChildren, getParentStudentClassSummary } from '@/lib/parent-queries'
+import { Suspense } from 'react'
+import { Link } from '@/components/link'
+import { FileText, MessageCircle } from 'lucide-react'
 import { Avatar } from '@/components/dashboard/avatar'
 import { PageHeader } from '@/components/dashboard/page-header'
+import { getParentHome, getParentStudentClassSummary } from '@/lib/parent-queries'
 
+export const metadata = { title: 'My children' }
 export const dynamic = 'force-dynamic'
 
 export default async function ParentPage() {
-  // PROD-01: gated by the parent_portal flag. Until an admin enables it, parents
-  // see a "being prepared" placeholder rather than a half-built portal.
-  if (!(await isFeatureEnabled('parent_portal'))) {
+  const children = await getParentHome()
+  if (!children) {
     return (
-      <div className="bg-white rounded-3xl p-12 text-center shadow-sm">
-        <h1 className="text-xl font-semibold mb-2">Coming soon</h1>
+      <div className="panel panel-body space-y-2">
+        <h1 className="section-title">Parent portal coming soon</h1>
         <p className="text-sm text-muted-foreground">
-          Your child&apos;s attendance history is being prepared. You&apos;ll be able to view it here soon.
+          We’re preparing your child’s attendance records. Contact the centre if you need them now.
         </p>
       </div>
     )
   }
 
-  // Migration 038 exposes only an explicit parent-safe column projection.
-  const children = await getParentChildren()
-
   return (
-    <div className="space-y-6">
+    <div className="page-stack">
       <PageHeader title="My children" />
-
-
-      {children.length === 0 ? (
-        <div className="bg-white rounded-3xl p-12 text-center shadow-sm">
-          <p className="text-sm text-muted-foreground">
-            No students are linked to your account yet. Please contact the centre.
-          </p>
-        </div>
-      ) : (
-        <div className="space-y-6">
-          {await Promise.all(children.map(async child => {
-            const summary = await getParentStudentClassSummary(child.id)
-            return (
-              <div key={child.id} className="bg-white rounded-3xl p-5 shadow-sm">
-                <div className="flex items-center gap-3 mb-4">
-                  <Avatar name={child.fullName} />
-                  <div>
-                    <p className="font-semibold">{child.fullName}</p>
-                    {child.yearOfStudy && (
-                      <p className="text-xs text-muted-foreground">{child.yearOfStudy}</p>
-                    )}
-                  </div>
-                </div>
-                {summary.length === 0 ? (
-                  <p className="text-sm text-muted-foreground">No attendance recorded yet.</p>
-                ) : (
-                  <ul className="space-y-2">
-                    {summary.map(c => (
-                      <li key={c.classId} className="flex items-center justify-between text-sm">
-                        <span>{c.className}</span>
-                        <span className="text-muted-foreground">
-                          {c.attendancePct === null ? '—' : `${c.attendancePct}%`} · {c.totalSessions} sessions
-                        </span>
-                      </li>
-                    ))}
-                  </ul>
-                )}
-                <div className="mt-4 flex gap-2">
-                  <Link
-                    href={`/parent/results/${child.id}`}
-                    className="inline-flex items-center text-xs font-medium text-brand-ink bg-brand-soft hover:bg-brand-soft/80 px-3 py-1.5 rounded-lg transition-colors"
-                  >
-                    Result slips
-                  </Link>
-                  <Link
-                    href={`/parent/messages/${child.id}`}
-                    className="inline-flex items-center text-xs font-medium text-brand-ink bg-brand-soft hover:bg-brand-soft/80 px-3 py-1.5 rounded-lg transition-colors"
-                  >
-                    Messages
-                  </Link>
-                </div>
-              </div>
-            )
-          }))}
+      {children.length === 0 && (
+        <div className="panel empty-state">
+          <h2 className="section-title mb-1">No children linked yet</h2>
+          <p>Ask the centre to link your child to this account.</p>
         </div>
       )}
+      {children.map(child => (
+        <section className="panel" key={child.id}>
+          <div className="panel-head">
+            <div className="flex min-w-0 flex-1 basis-48 items-center gap-3">
+              <Avatar name={child.fullName} size="lg" />
+              <div className="min-w-0 wrap-anywhere">
+                <h2 className="section-title">{child.fullName}</h2>
+                {child.yearOfStudy && <p className="text-sm text-muted-foreground">{child.yearOfStudy}</p>}
+              </div>
+            </div>
+            <div className="flex w-full flex-wrap gap-2 sm:w-auto">
+              <Link
+                href={`/parent/messages/${child.id}`}
+                className="btn btn-primary grow"
+              >
+                <MessageCircle size={17} aria-hidden /> Messages
+                <span className="sr-only"> about {child.fullName}</span>
+              </Link>
+              <Link
+                href={`/parent/results/${child.id}`}
+                className="btn btn-secondary grow"
+              >
+                <FileText size={17} aria-hidden /> Result slips
+                <span className="sr-only"> for {child.fullName}</span>
+              </Link>
+            </div>
+          </div>
+          <Suspense fallback={<p role="status" className="panel-body text-sm text-muted-foreground">Loading attendance…</p>}>
+            <ClassAttendance studentId={child.id} />
+          </Suspense>
+        </section>
+      ))}
+    </div>
+  )
+}
+
+async function ClassAttendance({ studentId }: { studentId: string }) {
+  const summary = await getParentStudentClassSummary(studentId)
+  if (!summary.length) return <p className="empty-state">No attendance recorded yet.</p>
+
+  return (
+    <div className="panel-body">
+      <h3 className="mb-3 text-sm font-semibold text-muted-foreground">Attendance by class</h3>
+      <ul className="space-y-5">
+        {summary.map(row => (
+          <li key={row.classId}>
+            <div className="flex items-baseline justify-between gap-3">
+              <span className="font-semibold wrap-anywhere text-brand-ink">{row.className}</span>
+              <span className="font-bold text-brand-ink tabular-nums">
+                {row.attendancePct == null ? '—' : `${row.attendancePct}%`}
+              </span>
+            </div>
+            {row.attendancePct != null && (
+              <div aria-hidden className="my-2 h-2 overflow-hidden rounded-full bg-muted">
+                <div className="h-full rounded-full bg-brand" style={{ width: `${row.attendancePct}%` }} />
+              </div>
+            )}
+            <p className="text-sm text-muted-foreground tabular-nums">
+              Attended {row.presentCount + row.lateCount} of {row.totalSessions} {row.totalSessions === 1 ? 'session' : 'sessions'}
+              {row.lateCount > 0 && ` · Late ${row.lateCount} ${row.lateCount === 1 ? 'time' : 'times'}`}
+            </p>
+          </li>
+        ))}
+      </ul>
     </div>
   )
 }

@@ -1,37 +1,87 @@
 'use client'
 
-import { useMemo, useState, useTransition } from 'react'
-import { Search } from 'lucide-react'
+import { useState } from 'react'
 import { setClassEnrollment } from '@/app/actions/mobile'
+import type { StudentRow } from '@/lib/queries/students'
+import { StudentSearch, useStudentSearch } from './student-search'
 
-type Student = { id: string; fullName: string; school: string | null; yearOfStudy: string | null }
+type EnrollmentProps = {
+  classId: string
+  students: StudentRow[]
+  initialEnrolledIds: string[]
+}
 
-export function EnrollmentList({ classId, students, initialEnrolledIds }: { classId: string; students: Student[]; initialEnrolledIds: string[] }) {
-  const [query, setQuery] = useState('')
-  const [enrolled, setEnrolled] = useState(new Set(initialEnrolledIds))
+export function EnrollmentList({ classId, students, initialEnrolledIds }: EnrollmentProps) {
+  const { filtered, query, setQuery } = useStudentSearch(students)
+  const [enrolled, setEnrolled] = useState(() => new Set(initialEnrolledIds))
   const [busy, setBusy] = useState(new Set<string>())
-  const [error, setError] = useState<string | null>(null)
-  const [, startTransition] = useTransition()
-  const filtered = useMemo(() => students.filter(student => student.fullName.toLowerCase().includes(query.toLowerCase())), [students, query])
+  const [errors, setErrors] = useState<Record<string, string | null>>({})
 
-  function toggle(studentId: string) {
+  async function toggle(studentId: string) {
     const nextValue = !enrolled.has(studentId)
-    setEnrolled(current => { const next = new Set(current); if (nextValue) next.add(studentId); else next.delete(studentId); return next })
     setBusy(current => new Set(current).add(studentId))
-    startTransition(async () => {
-      const result = await setClassEnrollment(classId, studentId, nextValue)
-      setBusy(current => { const next = new Set(current); next.delete(studentId); return next })
-      if (result.error) {
-        setError(result.error)
-        setEnrolled(current => { const next = new Set(current); if (!nextValue) next.add(studentId); else next.delete(studentId); return next })
+    setErrors(current => ({ ...current, [studentId]: null }))
+    try {
+      const { error } = await setClassEnrollment(classId, studentId, nextValue)
+      if (error) {
+        setErrors(current => ({ ...current, [studentId]: error }))
+        return
       }
-    })
+      setEnrolled(current => {
+        const next = new Set(current)
+        if (nextValue) next.add(studentId)
+        else next.delete(studentId)
+        return next
+      })
+    } catch {
+      setErrors(current => ({ ...current, [studentId]: 'Couldn’t confirm enrolment. Refresh to check before trying again.' }))
+    } finally {
+      setBusy(current => {
+        const next = new Set(current)
+        next.delete(studentId)
+        return next
+      })
+    }
   }
 
-  return <div className="space-y-4">
-    <div className="rounded-2xl bg-brand-soft px-4 py-3 text-sm font-bold text-brand-ink">{enrolled.size} student{enrolled.size === 1 ? '' : 's'} enrolled</div>
-    <label className="flex min-h-12 items-center gap-2 rounded-2xl border border-brand/10 bg-white px-3 shadow-card"><Search size={18} className="text-brand/50" /><input value={query} onChange={event => setQuery(event.target.value)} className="min-w-0 flex-1 bg-transparent text-base outline-none" placeholder="Find a student" /></label>
-    {error && <p role="alert" className="rounded-xl bg-red-50 px-3 py-2 text-sm text-red-700">{error}</p>}
-    <div className="overflow-hidden rounded-[1.5rem] border border-brand/10 bg-white shadow-card">{filtered.map(student => <label key={student.id} className="flex min-h-16 cursor-pointer items-center gap-3 border-b border-brand/8 px-4 last:border-0"><input type="checkbox" checked={enrolled.has(student.id)} disabled={busy.has(student.id)} onChange={() => toggle(student.id)} className="h-5 w-5 accent-brand" /><span className="min-w-0 flex-1"><span className="block truncate font-bold text-brand-ink">{student.fullName}</span><span className="block truncate text-xs text-muted-foreground">{[student.school, student.yearOfStudy].filter(Boolean).join(' · ') || 'No details'}</span></span>{busy.has(student.id) && <span className="text-xs font-bold text-muted-foreground">Saving…</span>}</label>)}</div>
-  </div>
+  if (!students.length) return <p className="panel empty-state">No active students available to enrol.</p>
+
+  return (
+    <div className="space-y-2">
+      <StudentSearch query={query} setQuery={setQuery} />
+      <div className="panel">
+        <p className="panel-head text-sm font-semibold tabular-nums" role="status">
+          {enrolled.size} student{enrolled.size === 1 ? '' : 's'} enrolled
+        </p>
+        <div className="divide-y">
+          {filtered.map(student => {
+            const saving = busy.has(student.id)
+            const selected = enrolled.has(student.id)
+            return (
+              <div key={student.id}>
+                <label className="flex min-h-16 cursor-pointer items-center gap-3 rounded-xl px-4 py-3 hover:bg-brand-soft/50 sm:px-5">
+                  <input
+                    type="checkbox"
+                    checked={saving ? !selected : selected}
+                    disabled={saving}
+                    onChange={() => toggle(student.id)}
+                    className="size-5 shrink-0 scroll-mt-20 accent-brand"
+                  />
+                  <span className="min-w-0 flex-1">
+                    <span className="block font-semibold">{student.fullName}</span>
+                    <span className="block text-sm text-muted-foreground">
+                      {[student.school, student.yearOfStudy].filter(Boolean).join(' · ') || 'No school details'}
+                    </span>
+                  </span>
+                  {saving && <span className="text-sm text-muted-foreground" role="status">Saving…</span>}
+                </label>
+                {errors[student.id] && <p role="alert" className="notice notice-error mx-4 mb-3">{errors[student.id]}</p>}
+              </div>
+            )
+          })}
+          {filtered.length === 0 && <p role="status" className="empty-state">No students match your search.</p>}
+        </div>
+      </div>
+    </div>
+  )
 }

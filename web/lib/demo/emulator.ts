@@ -5,8 +5,11 @@
  * the app's RPCs, `auth`, and `storage`. It never performs network I/O, so a
  * demo session cannot read from or write to the real database.
  */
+import { NRIC_RE } from '../privacy'
+import { isBirthDate, isTuitionDay, weekStartOf } from '../date'
+import { attendancePct } from '../queries/analytics-helpers'
 import { emptyJournal, recordChange, canPersistJournal, type DemoJournal } from './journal'
-import { validDemoTables } from './journal-validation'
+import { validDemoId, validDemoTables } from './journal-validation'
 import { DEMO_USER_ID, DEMO_EMAIL } from './constants'
 import { STUDY_SPACE_CLASS_ID, sgDate, type DemoRow, type DemoTables } from './seed'
 
@@ -144,7 +147,7 @@ export function parseSelect(select: string | undefined): SelectNode {
         alias: aliasPart.trim(),
         table: table.trim(),
         inner: hints.includes('inner'),
-        select: parseSelect(inside),
+        select: inside.trim() ? parseSelect(inside) : { columns: [], embeds: [] },
       })
     } else if (part === '*') {
       node.columns = '*'
@@ -349,6 +352,7 @@ class DemoQuery implements PromiseLike<DemoResult> {
   maybeSingle() { this.singleMode = 'maybe'; return this }
   abortSignal() { return this }
   returns() { return this }
+  overrideTypes() { return this }
   throwOnError() { return this }
 
   then<TResult1 = DemoResult, TResult2 = never>(
@@ -368,20 +372,14 @@ class DemoQuery implements PromiseLike<DemoResult> {
     return readTable(this.db, this.table)
   }
 
-  private ownFilters(): Filter[] {
-    return this.filters.filter(f => f.path.length === 1)
-  }
-
-  private matchesOwn(row: DemoRow): boolean {
-    return this.ownFilters().every(f => {
-      const r = testValue(row[f.path[0]], f.op, f.value)
-      return f.negate ? !r : r
-    }) && this.logic.every(group => evalLogic(row, group))
+  private matching(rows: DemoRow[]): DemoRow[] {
+    const own = this.filters.filter(f => f.path.length === 1)
+    return rows.filter(row => own.every(f => evalLogic(row, f)) && this.logic.every(group => evalLogic(row, group)))
   }
 
   private execute(): DemoResult {
     switch (this.mode) {
-      case 'select': return this.runSelect(this.rows().filter(r => this.matchesOwn(r)))
+      case 'select': return this.shape(this.matching(this.rows()))
       case 'insert': return this.runInsert(false)
       case 'upsert': return this.runInsert(true)
       case 'update': return this.runUpdate()
@@ -392,8 +390,9 @@ class DemoQuery implements PromiseLike<DemoResult> {
   private shape(rows: DemoRow[]): DemoResult {
     const node = parseSelect(this.selectText)
     const budget = { rows: 5000, scans: 100000, bytes: 1024 * 1024 }
+    const project = projector(this.db, this.table, node, this.filters.filter(f => f.path.length > 1), budget)
     let out = rows
-      .map(row => project(this.db, this.table, row, node, this.filters.filter(f => f.path.length > 1), budget))
+      .map(project)
       .filter((r): r is Record<string, unknown> => r !== null)
 
     for (const order of [...this.orders].reverse()) {
@@ -422,10 +421,6 @@ class DemoQuery implements PromiseLike<DemoResult> {
     return ok(out, this.countMode ? count : null)
   }
 
-  private runSelect(rows: DemoRow[]): DemoResult {
-    return this.shape(rows)
-  }
-
   private runInsert(upsert: boolean): DemoResult {
     const nowIso = new Date(this.db.now()).toISOString()
     const table = mutableTable(this.db, this.table)
@@ -434,7 +429,8 @@ class DemoQuery implements PromiseLike<DemoResult> {
       if (upsert) {
         const existing = table.find(row => this.onConflict.every(col => loose(row[col], values[col])))
         if (existing) {
-          if (!this.ignoreDuplicates) Object.assign(existing, values)
+          if (this.ignoreDuplicates) continue
+          Object.assign(existing, values)
           written.push(existing)
           continue
         }
@@ -446,14 +442,18 @@ class DemoQuery implements PromiseLike<DemoResult> {
       table.push(row)
       written.push(row)
     }
-    this.db.onChange?.({ table: this.table, upserted: written, deleted: [] })
+    if (written.length) this.db.onChange?.({ table: this.table, upserted: written, deleted: [] })
     if (!this.returning) return ok(null, null, 201)
     return this.shape(written)
   }
 
   private runUpdate(): DemoResult {
     const table = mutableTable(this.db, this.table)
-    const matched = table.filter(row => this.matchesOwn(row))
+    const matched = this.matching(table)
+    if (this.table === 'attendance_records' && this.payload[0].status === 'absent'
+      && matched.some(row => hasDismissal(this.db, row.session_id, row.student_id))) {
+      return fail('Undo dismissal before marking absent', 'TA003')
+    }
     for (const row of matched) Object.assign(row, this.payload[0])
     if (matched.length) this.db.onChange?.({ table: this.table, upserted: matched, deleted: [] })
     if (!this.returning) return ok(null, null, 204)
@@ -462,13 +462,18 @@ class DemoQuery implements PromiseLike<DemoResult> {
 
   private runDelete(): DemoResult {
     const table = mutableTable(this.db, this.table)
-    const matched = table.filter(row => this.matchesOwn(row))
+    const matched = this.matching(table)
     const ids = new Set(matched.map(r => r.id))
     this.db.tables[this.table] = table.filter(row => !ids.has(row.id))
     if (matched.length) this.db.onChange?.({ table: this.table, upserted: [], deleted: [...ids] })
     if (!this.returning) return ok(null, null, 204)
     return this.shape(matched)
   }
+}
+
+function hasDismissal(db: DemoDatabase, sessionId: unknown, studentId: unknown) {
+  return readTable(db, 'dismissals').some(row =>
+    row.session_id === sessionId && row.student_id === studentId && row.dismissed_at != null)
 }
 
 function rowsById(rows: DemoRow[], shaped: Record<string, unknown>): DemoRow | undefined {
@@ -488,59 +493,112 @@ function spend(budget: ProjectionBudget, kind: keyof ProjectionBudget, amount: n
   if (budget[kind] < 0) throw new Error('Demo query expansion limit exceeded; reset the demo to continue.')
 }
 
-/** Projects one row through a select tree. Returns null if an !inner embed or nested filter excludes it. */
-function project(db: DemoDatabase, table: string, row: DemoRow, node: SelectNode, nested: Filter[], budget: ProjectionBudget): Record<string, unknown> | null {
-  spend(budget, 'rows', 1)
-  const out: Record<string, unknown> = {}
-  if (node.columns === '*') Object.assign(out, row)
-  else for (const col of node.columns) out[col] = row[col] ?? null
+type Projected = Record<string, unknown>
+type Projector = (row: DemoRow) => Projected | null
 
-  spend(budget, 'bytes', Buffer.byteLength(JSON.stringify(out), 'utf8'))
+function filterOnly({ select }: EmbedNode): boolean {
+  return !select.columns.length && select.embeds.every(filterOnly)
+}
 
-  for (const embed of node.embeds) {
+// Retain the original find/filter scan charges even when a lookup hits an index.
+function parentLookup(rows: DemoRow[], budget: ProjectionBudget) {
+  const positions = new Map<unknown, number>()
+  let scanned = 0
+  return (id: unknown) => {
+    const at = positions.get(id)
+    spend(budget, 'scans', at === undefined ? scanned : at + 1)
+    if (at !== undefined) return rows[at]
+    while (scanned < rows.length) {
+      spend(budget, 'scans', 1)
+      const position = scanned++
+      const row = rows[position]
+      const key = row.id
+      if (!positions.has(key)) positions.set(key, position)
+      if (key === id) return row
+    }
+    return null
+  }
+}
+
+function groupChildren(rows: DemoRow[], column: string) {
+  const groups = new Map<unknown, DemoRow[]>()
+  for (const row of rows) {
+    const key = row[column]
+    const group = groups.get(key)
+    if (group) group.push(row)
+    else groups.set(key, [row])
+  }
+  return groups
+}
+
+/** Build the filter paths and relation indexes once per query, including returning writes. */
+function projector(db: DemoDatabase, table: string, node: SelectNode, nested: Filter[], budget: ProjectionBudget): Projector {
+  const childIndexes = new Map<string, ReturnType<typeof groupChildren>>()
+  const embeds = node.embeds.map(embed => {
     const childFilters = nested
       .filter(f => f.path[0] === embed.alias || f.path[0] === embed.table)
       .map(f => ({ ...f, path: f.path.slice(1) }))
     const own = childFilters.filter(f => f.path.length === 1)
     const deeper = childFilters.filter(f => f.path.length > 1)
-    const passes = (child: DemoRow) => own.every(f => {
-      const r = testValue(child[f.path[0]], f.op, f.value)
-      return f.negate ? !r : r
-    })
+    const passes = (child: DemoRow) => own.every(f => evalLogic(child, f))
+    const hidden = filterOnly(embed)
+    const { columns } = embed.select
+    const countOnly = columns.length === 1 && columns[0] === 'count' && embed.select.embeds.every(filterOnly)
+    const select = countOnly ? { ...embed.select, columns: [] } : embed.select
+    const project = projector(db, embed.table, select, deeper, budget)
 
     const toOne = FOREIGN_KEYS.find(([child, , parent]) => child === table && parent === embed.table)
     if (toOne) {
       const [, column] = toOne
-      const parentRow = readTable(db, embed.table).find(r => {
-        spend(budget, 'scans', 1)
-        return r.id === row[column]
-      })
-      const value = parentRow && passes(parentRow) ? project(db, embed.table, parentRow, embed.select, deeper, budget) : null
-      if (!value && embed.inner) return null
-      if (!value && own.length > 0 && !embed.inner) {
-        out[embed.alias] = null
-        continue
+      const lookup = parentLookup(readTable(db, embed.table), budget)
+      return (row: DemoRow, out: Projected) => {
+        const parent = lookup(row[column])
+        const value = parent && passes(parent) ? project(parent) : null
+        if (!hidden) out[embed.alias] = value
+        return !embed.inner || value !== null
       }
-      out[embed.alias] = value
-      continue
     }
+
     const toMany = FOREIGN_KEYS.find(([child, , parent]) => child === embed.table && parent === table)
-    if (toMany) {
-      const [, column] = toMany
-      const children = readTable(db, embed.table)
-        .filter(r => {
-          spend(budget, 'scans', 1)
-          return r[column] === row.id && passes(r)
-        })
-        .map(r => project(db, embed.table, r, embed.select, deeper, budget))
-        .filter((r): r is Record<string, unknown> => r !== null)
-      if (embed.inner && children.length === 0) return null
-      out[embed.alias] = children
-      continue
+    if (!toMany) throw new Error(`Could not find a relationship between '${table}' and '${embed.table}' (demo)`)
+    const [, column] = toMany
+    const children = readTable(db, embed.table)
+    return (row: DemoRow, out: Projected) => {
+      spend(budget, 'scans', children.length)
+      let groups = childIndexes.get(embed.table)
+      if (!groups) {
+        groups = groupChildren(children, column)
+        childIndexes.set(embed.table, groups)
+      }
+      let count = 0
+      const matches: Projected[] = []
+      for (const child of groups.get(row.id) ?? []) {
+        if (!passes(child)) continue
+        const value = project(child)
+        if (!value) continue
+        count++
+        if (!countOnly && !hidden) matches.push(value)
+      }
+      if (countOnly) {
+        const aggregate = { count }
+        spend(budget, 'rows', 1)
+        spend(budget, 'bytes', Buffer.byteLength(JSON.stringify(aggregate), 'utf8'))
+        matches.push(aggregate)
+      }
+      if (!hidden) out[embed.alias] = matches
+      return !embed.inner || count > 0
     }
-    throw new Error(`Could not find a relationship between '${table}' and '${embed.table}' (demo)`)
+  })
+
+  return row => {
+    spend(budget, 'rows', 1)
+    const out: Projected = {}
+    if (node.columns === '*') Object.assign(out, row)
+    else for (const col of node.columns) out[col] = row[col] ?? null
+    spend(budget, 'bytes', Buffer.byteLength(JSON.stringify(out), 'utf8'))
+    for (const embed of embeds) if (!embed(row, out)) return null
+    return out
   }
-  return out
 }
 
 // ── Views ──────────────────────────────────────────────────────────────────
@@ -569,7 +627,7 @@ const VIEWS: Record<string, (db: DemoDatabase) => DemoRow[]> = {
     }
     for (const row of agg.values()) {
       const total = row.total_sessions as number
-      row.attendance_pct = total ? Math.round((((row.present_count as number) + (row.late_count as number)) / total) * 1000) / 10 : null
+      row.attendance_pct = total ? attendancePct((row.present_count as number) + (row.late_count as number), total) : null
     }
     return [...agg.values()]
   },
@@ -603,16 +661,25 @@ function change(db: DemoDatabase, table: string, upserted: DemoRow[], deleted: s
   db.onChange?.({ table, upserted, deleted })
 }
 
-function rosterFor(db: DemoDatabase, sessionId: string): DemoRow[] | null {
+function enrolledOn(enrollment: DemoRow, date: string): boolean {
+  if (enrollment.enrolled_at == null) return enrollment.is_active === true
+  return sgDate(Date.parse(String(enrollment.enrolled_at))) <= date
+    && (enrollment.unenrolled_at == null || sgDate(Date.parse(String(enrollment.unenrolled_at))) >= date)
+}
+
+function rosterFor(db: DemoDatabase, sessionId: string, scope: 'session' | 'active' = 'session'): DemoRow[] | null {
   const session = readTable(db, 'sessions').find(s => s.id === sessionId)
   if (!session) return null
-  const enrolled = new Set(readTable(db, 'enrollments').filter(e => e.class_id === session.class_id && e.is_active).map(e => e.student_id))
-  const records = readTable(db, 'attendance_records').filter(r => r.session_id === sessionId)
+  const enrolled = new Set(readTable(db, 'enrollments')
+    .filter(e => e.class_id === session.class_id && (scope === 'active' ? e.is_active : enrolledOn(e, String(session.session_date))))
+    .map(e => e.student_id))
+  const records = new Map(readTable(db, 'attendance_records')
+    .filter(r => r.session_id === sessionId).map(r => [r.student_id, r]))
   return readTable(db, 'students')
-    .filter(s => s.is_active && (enrolled.has(s.id) || records.some(r => r.student_id === s.id)))
+    .filter(s => s.is_active && enrolled.has(s.id))
     .sort((a, b) => String(a.full_name).localeCompare(String(b.full_name)))
     .map(s => {
-      const r = records.find(rec => rec.student_id === s.id)
+      const r = records.get(s.id)
       return {
         id: s.id,
         student_id: s.id,
@@ -626,6 +693,125 @@ function rosterFor(db: DemoDatabase, sessionId: string): DemoRow[] | null {
         avatar_url: s.avatar_url ?? null,
       }
     })
+}
+
+function kioskSessions(db: DemoDatabase, date: string) {
+  const classes = new Map(readTable(db, 'classes')
+    .filter(c => c.is_active && !c.is_study_space).map(c => [c.id, c]))
+  const sessions = new Map<string, { session: DemoRow; course: DemoRow }>()
+  for (const session of readTable(db, 'sessions')) {
+    const course = classes.get(String(session.class_id))
+    if (course && session.session_date === date) sessions.set(session.id, { session, course })
+  }
+  return sessions
+}
+
+function kioskSignInStatus(session: DemoRow, course: DemoRow, now: number) {
+  if (session.started_at && now > Date.parse(String(session.started_at))) return 'late'
+  const time = String(course.schedule_time ?? '').slice(0, 5)
+  return time && now > Date.parse(`${session.session_date}T${time}+08:00`) ? 'late' : 'present'
+}
+
+const mutationUuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/
+
+function kioskReceipt(session_id: string, row?: DemoRow) {
+  return {
+    session_id,
+    status: row?.status ?? null,
+    marked_at: row?.marked_at ?? null,
+    absence_informed: row?.absence_informed ?? null,
+    late_reason: row?.late_reason ?? null,
+  }
+}
+
+const applyKioskAttendance: RpcHandler = (db, args) => {
+  const { p_student_id: student, p_sessions: targets, p_action: action, p_absence_informed: informed } = args
+  if (!validDemoId(student) || !Array.isArray(targets) || targets.length < 1 || targets.length > 100
+    || !['sign_in', 'present', 'late', 'absent', 'clear'].includes(action)
+    || (informed != null && (action !== 'absent' || typeof informed !== 'boolean'))) {
+    return fail('Invalid kiosk request', '22023')
+  }
+  const mutations = new Set<string>()
+  const requests = new Map<string, { mutation: string; observed: string | null; reason?: string }>()
+  for (const target of targets) {
+    const { session_id: id, observed_marked_at: observed, client_mutation_id: key, late_reason: reason } = target ?? {}
+    const mutation = typeof key === 'string' ? key.toLowerCase() : ''
+    if (!validDemoId(id) || requests.has(id) || !mutationUuid.test(mutation) || mutations.has(mutation)
+      || (reason != null && (typeof reason !== 'string' || action !== 'late'))
+      || (observed !== null && (typeof observed !== 'string' || !Number.isFinite(Date.parse(observed))))) {
+      return fail('Invalid kiosk target', '22023')
+    }
+    const trimmed = reason?.trim()
+    if (trimmed && [...trimmed].length > 1000) return fail('Late reason is too long', '22001')
+    if (trimmed && NRIC_RE.test(trimmed)) return fail('Late reason appears to contain an NRIC/FIN.', '23514')
+    mutations.add(mutation)
+    requests.set(id, { mutation, observed, reason: trimmed })
+  }
+
+  const now = db.now()
+  const date = sgDate(now)
+  const sessions = kioskSessions(db, date)
+  if (!readTable(db, 'students').some(s => s.id === student && s.is_active)) return fail('Inactive student', '23514')
+  const enrolled = new Set(readTable(db, 'enrollments')
+    .filter(e => e.student_id === student && enrolledOn(e, date)).map(e => e.class_id))
+  const records = mutableTable(db, 'attendance_records')
+  const receipts = mutableTable(db, 'attendance_mutation_receipts')
+  const marks = new Map(records.filter(r => r.student_id === student).map(r => [r.session_id, r]))
+  const used = new Set(records.map(r => r.client_mutation_id))
+  const prior = new Map(receipts.map(r => [r.id, r]))
+  const accepted: DemoRow[] = []
+  const written: DemoRow[] = []
+  const deleted: string[] = []
+  const results = []
+  for (const session_id of [...requests.keys()].sort()) {
+    const target = sessions.get(session_id)
+    if (!target || !enrolled.has(target.course.id)) return fail('Ineligible kiosk session', '23514')
+    if (target.session.ended_at != null) return fail('Session has ended', 'TA001')
+    if ((action === 'clear' || action === 'absent') && hasDismissal(db, session_id, student)) {
+      return fail('Undo dismissal before changing attendance', 'TA003')
+    }
+    const { mutation, observed, reason } = requests.get(session_id)!
+    const record = marks.get(session_id)
+    const receipt = prior.get(mutation)
+    if (receipt) {
+      if (receipt.actor_id !== DEMO_USER_ID || receipt.session_id !== session_id || receipt.student_id !== student) {
+        return fail('Attendance mutation collision', '23505')
+      }
+      results.push(kioskReceipt(session_id, record))
+      continue
+    }
+    if (used.has(mutation)) return fail('Attendance mutation collision', '23505')
+    const stale = observed === null ? !!record : record?.marked_at !== observed
+    if (stale || (action === 'sign_in' && record && record.status !== 'absent')) {
+      return fail('Attendance has changed', 'TA002')
+    }
+
+    accepted.push({ id: mutation, actor_id: DEMO_USER_ID, session_id, student_id: student })
+    if (action === 'clear') {
+      if (record) deleted.push(record.id)
+      results.push(kioskReceipt(session_id))
+      continue
+    }
+    const status = action === 'sign_in' ? kioskSignInStatus(target.session, target.course, now) : action
+    // A demo clock has millisecond resolution. Consecutive edits still need distinct versions.
+    const marked = observed === null ? now : Math.max(now, Date.parse(observed) + 1)
+    const row = record ?? { id: newId(), session_id, student_id: student, notes: null }
+    Object.assign(row, {
+      status, marked_by: DEMO_USER_ID, marked_at: new Date(marked).toISOString(), client_mutation_id: mutation,
+      absence_informed: informed ?? null,
+      late_reason: status === 'late' ? (reason ?? record?.late_reason) || null : null,
+    })
+    if (!record) records.push(row)
+    written.push(row)
+    results.push(kioskReceipt(session_id, row))
+  }
+  if (deleted.length) db.tables.attendance_records = records.filter(r => !deleted.includes(r.id))
+  if (written.length || deleted.length) change(db, 'attendance_records', written, deleted)
+  if (accepted.length) {
+    receipts.push(...accepted)
+    change(db, 'attendance_mutation_receipts', accepted)
+  }
+  return ok(results)
 }
 
 function getOrCreateSession(db: DemoDatabase, classId: string): DemoRow {
@@ -642,20 +828,81 @@ function getOrCreateSession(db: DemoDatabase, classId: string): DemoRow {
   return row
 }
 
-const RPCS: Record<string, RpcHandler> = {
+const attendanceTrends: RpcHandler = (db, { p_today, p_weeks, p_monthly }) => {
+  const current = `${p_today.slice(0, 7)}-01`
+  const previous = new Date(current)
+  previous.setUTCMonth(previous.getUTCMonth() - 1)
+  const previousStart = previous.toISOString().slice(0, 10)
+  const firstWeek = new Date(weekStartOf(p_today))
+  firstWeek.setUTCDate(firstWeek.getUTCDate() - 7 * (p_weeks - 1))
+  const weeklyStart = firstWeek.toISOString().slice(0, 10)
+
+  const testMode = readTable(db, 'feature_flags').some(row => row.key === 'test_mode' && row.enabled)
+  const classes = new Set(readTable(db, 'classes').filter(c => c.is_active && !c.is_study_space).map(c => c.id))
+  const students = new Map(readTable(db, 'students').filter(s => s.is_active).map(s => [s.id, {
+    student_id: s.id, student_name: s.full_name,
+    current_total: 0, current_attended: 0, previous_total: 0, previous_attended: 0,
+  }]))
+  const sessions = new Map<string, { month: 'current' | 'previous' | null, week: string | null }>()
+  for (const session of readTable(db, 'sessions')) {
+    const date = session.session_date as string
+    if (!classes.has(session.class_id as string) || date > p_today) continue
+    if (!testMode && !isTuitionDay(date)) continue
+    const month = p_monthly && date >= previousStart ? (date >= current ? 'current' : 'previous') : null
+    const week = p_weeks > 0 && date >= weeklyStart ? weekStartOf(date) : null
+    if (month || week) sessions.set(session.id, { month, week })
+  }
+
+  const weeks = new Map<string, { week_start: string, total: number, attended: number }>()
+  for (const mark of readTable(db, 'attendance_records')) {
+    const session = sessions.get(mark.session_id as string)
+    const student = students.get(mark.student_id as string)
+    if (!session || !student) continue
+    const attended = Number(mark.status === 'present' || mark.status === 'late')
+    if (session.month) {
+      student[`${session.month}_total`]++
+      student[`${session.month}_attended`] += attended
+    }
+    if (session.week) {
+      const bucket = weeks.get(session.week) ?? { week_start: session.week, total: 0, attended: 0 }
+      bucket.total++
+      bucket.attended += attended
+      weeks.set(session.week, bucket)
+    }
+  }
+  return ok({
+    monthly: [...students.values()].filter(s => s.current_total && s.previous_total)
+      .sort((a, b) => a.student_id.localeCompare(b.student_id)),
+    weekly: [...weeks.values()].sort((a, b) => a.week_start.localeCompare(b.week_start)),
+  })
+}
+
+const READ_RPCS: Record<string, RpcHandler> = {
+  get_attendance_trends: attendanceTrends,
   get_my_classes: db => ok(
     readTable(db, 'classes')
       .filter(c => c.is_active && !c.is_study_space)
       .sort((a, b) => String(a.name).localeCompare(String(b.name)))
       .map(c => ({ ...c, can_manage_sessions: true, can_operate_today_session: true })),
   ),
-  get_or_create_today_session: (db, a) => {
-    if (!readTable(db, 'classes').some(c => c.id === a.p_class_id)) return fail('class not found')
-    return ok(getOrCreateSession(db, a.p_class_id))
-  },
   get_session_roster: (db, a) => {
     const roster = rosterFor(db, a.p_session_id)
     return roster ? ok(roster) : fail('session not found')
+  },
+  get_kiosk_roster: db => {
+    const sessions = []
+    for (const { session, course } of kioskSessions(db, today(db)).values()) {
+      const roster = rosterFor(db, session.id)
+      if (!roster) return fail('session not found')
+      sessions.push({
+        session_id: session.id, class_name: course.name, ended_at: session.ended_at ?? null,
+        roster: roster.sort((a, b) => compare(a.student_id, b.student_id)).map(r => ({
+          student_id: r.student_id, full_name: r.full_name, status: r.status, marked_at: r.marked_at,
+          late_reason: r.late_reason, absence_informed: r.absence_informed,
+        })),
+      })
+    }
+    return ok(sessions.sort((a, b) => compare(a.session_id, b.session_id)))
   },
   get_retrospective_session_roster: (db, a) => {
     const roster = rosterFor(db, a.session_id)
@@ -674,7 +921,7 @@ const RPCS: Record<string, RpcHandler> = {
     const rank: Record<string, number> = { late: 3, present: 2, absent: 1 }
     const merged = new Map<string, DemoRow>()
     for (const session of sessions) {
-      for (const r of rosterFor(db, session.id as string) ?? []) {
+      for (const r of rosterFor(db, session.id as string, 'active') ?? []) {
         const className = String(classes.get(session.class_id as string)?.name ?? 'Class')
         const prev = merged.get(r.student_id as string)
         if (!prev) {
@@ -687,6 +934,75 @@ const RPCS: Record<string, RpcHandler> = {
       }
     }
     return ok([...merged.values()].sort((x, y) => String(x.full_name).localeCompare(String(y.full_name))))
+  },
+  export_student_personal_data: (db, a) => {
+    const student = readTable(db, 'students').find(s => s.id === a.p_student_id)
+    if (!student) return fail('student not found')
+    const classes = new Set(readTable(db, 'classes').filter(c => c.is_study_space === false).map(c => c.id))
+    const sessions = new Set(readTable(db, 'sessions').filter(s => classes.has(String(s.class_id))).map(s => s.id))
+    const belongsToStudent = (row: DemoRow) => row.student_id === student.id && sessions.has(String(row.session_id))
+    return ok({
+      student,
+      enrollments: readTable(db, 'enrollments').filter(e => e.student_id === student.id && classes.has(String(e.class_id))),
+      attendance: readTable(db, 'attendance_records').filter(belongsToStudent),
+      dismissals: readTable(db, 'dismissals').filter(belongsToStudent),
+      consent: readTable(db, 'consent_records').filter(r => r.student_id === student.id),
+    })
+  },
+  get_student_nfc_binding: (db, a) => {
+    const binding = readTable(db, 'nfc_chip_bindings').find(b => b.student_id === a.p_student_id && !b.revoked_at)
+    return ok(binding ? { chip_uid_suffix: binding.chip_uid_suffix, issued_at: binding.issued_at } : null)
+  },
+  class_punctuality: (db, a) => {
+    if (!readTable(db, 'classes').some(c => c.id === a.p_class_id && c.is_study_space === false)) {
+      return fail('not authorized')
+    }
+    const sessionIds = new Set(readTable(db, 'sessions')
+      .filter(s => s.class_id === a.p_class_id && String(s.session_date) >= a.p_from && String(s.session_date) <= a.p_to)
+      .map(s => s.id))
+    const rows = readTable(db, 'attendance_records').filter(r => sessionIds.has(r.session_id as string))
+    const present = rows.filter(r => r.status === 'present').length
+    const late = rows.filter(r => r.status === 'late').length
+    const absent = rows.filter(r => r.status === 'absent').length
+    return ok([{ present_count: present, late_count: late, absent_count: absent, total_count: rows.length, on_time_rate: present + late ? present / (present + late) : null }])
+  },
+  get_parent_children: () => ok([]),
+  get_parent_messages: (db, a) => ok(readTable(db, 'messages').filter(m => m.student_id === a.p_student_id)),
+  get_parent_result_slips: (db, a) => ok(readTable(db, 'result_slips').filter(r => r.student_id === a.p_student_id)),
+  get_parent_attendance_summary: () => ok([]),
+  get_parent_attendance_history: () => ok([]),
+  get_parent_dismissals: () => ok([]),
+  get_web_viewer: db => {
+    const profile = readTable(db, 'profiles').find(row => row.id === DEMO_USER_ID)
+    if (!profile) return ok(null)
+    return ok({
+      id: profile.id, role: profile.role, full_name: profile.full_name ?? 'Demo',
+      superadmin: false,
+      enabled_flags: readTable(db, 'feature_flags').filter(f => f.enabled === true).map(f => f.key).sort(),
+    })
+  },
+  is_superadmin: () => ok(false),
+}
+
+const RPCS: Record<string, RpcHandler> = {
+  prepare_kiosk_classes: db => {
+    const testMode = readTable(db, 'feature_flags').some(row => row.key === 'test_mode' && row.enabled)
+    const day = new Intl.DateTimeFormat('en', { timeZone: 'Asia/Singapore', weekday: 'long' }).format(db.now())
+    const scheduled = readTable(db, 'classes').filter(c => {
+      if (!c.is_active || c.is_study_space) return false
+      if (testMode) return true
+      const days = String(c.recurrence_rule ?? '').match(/(?:^|;)BYDAY=([^;]+)/i)?.[1].replaceAll(' ', '')
+      if (days) return days.toUpperCase().split(',').includes(day.slice(0, 2).toUpperCase())
+      const scheduledDay = String(c.schedule_day ?? '').trim()
+      return !scheduledDay || scheduledDay.toLowerCase() === day.toLowerCase()
+    })
+    for (const cls of scheduled) getOrCreateSession(db, cls.id)
+    return ok(scheduled.map(c => c.id).sort())
+  },
+  apply_kiosk_attendance: applyKioskAttendance,
+  get_or_create_today_session: (db, a) => {
+    if (!readTable(db, 'classes').some(c => c.id === a.p_class_id)) return fail('class not found')
+    return ok(getOrCreateSession(db, a.p_class_id))
   },
   set_session_lifecycle: (db, a) => {
     const session = mutableTable(db, 'sessions').find(s => s.id === a.p_session_id)
@@ -703,7 +1019,18 @@ const RPCS: Record<string, RpcHandler> = {
     if (!session) return fail('session not found')
     session.notes = a.p_notes ?? null
     change(db, 'sessions', [session])
-    return ok(null)
+    return ok(session)
+  },
+  apply_attendance_clear: (db, a) => {
+    const existing = readTable(db, 'attendance_records').find(
+      row => row.session_id === a.p_session_id && row.student_id === a.p_student_id,
+    )
+    if (a.p_check_observed && (existing?.marked_at ?? null) !== a.p_observed_marked_at) return ok(false)
+    if (existing && hasDismissal(db, a.p_session_id, a.p_student_id)) {
+      return fail('Undo dismissal before clearing attendance', 'TA003')
+    }
+    if (existing) RPCS.clear_attendance(db, a)
+    return ok(true)
   },
   clear_attendance: (db, a) => {
     const table = mutableTable(db, 'attendance_records')
@@ -728,6 +1055,21 @@ const RPCS: Record<string, RpcHandler> = {
     change(db, 'consent_records', [consent])
     return ok(student)
   },
+  import_students_with_consent: (db, { p_rows }) => {
+    if (!Array.isArray(p_rows) || !p_rows.length || p_rows.length > 100) return fail('Invalid batch', '22023')
+    const date = today(db)
+    return ok(p_rows.map(row => {
+      if (typeof row?.full_name !== 'string' || !row.full_name.trim()
+        || [row.school, row.year_of_study, row.notes, row.date_of_birth].some(v => v != null && typeof v !== 'string')
+        || (row.notes && NRIC_RE.test(row.notes))) return { error: 'invalid_input' }
+      if (row.date_of_birth != null && !isBirthDate(row.date_of_birth, date)) return { error: 'invalid_date' }
+      const { data, error } = RPCS.create_student_with_consent(db, {
+        p_full_name: row.full_name, p_school: row.school, p_year_of_study: row.year_of_study,
+        p_date_of_birth: row.date_of_birth, p_notes: row.notes, p_source_note: 'bulk_import',
+      })
+      return error ? { error: 'rejected' } : data
+    }))
+  },
   record_admin_consent: (db, a) => {
     const consent: DemoRow = {
       id: newId(), student_id: a.p_student_id, consent_type: a.p_consent_type, status: a.p_status, method: 'admin_attested',
@@ -736,7 +1078,7 @@ const RPCS: Record<string, RpcHandler> = {
     }
     mutableTable(db, 'consent_records').push(consent)
     change(db, 'consent_records', [consent])
-    return ok(null)
+    return ok(consent.id)
   },
   review_correction_request: (db, a) => {
     const request = mutableTable(db, 'correction_requests').find(r => r.id === a.p_request_id)
@@ -754,16 +1096,6 @@ const RPCS: Record<string, RpcHandler> = {
       }
     }
     return ok(request.student_id)
-  },
-  export_student_personal_data: (db, a) => {
-    const student = readTable(db, 'students').find(s => s.id === a.p_student_id)
-    if (!student) return fail('student not found')
-    return ok({
-      student,
-      enrollments: readTable(db, 'enrollments').filter(e => e.student_id === student.id),
-      attendance: readTable(db, 'attendance_records').filter(r => r.student_id === student.id),
-      consent: readTable(db, 'consent_records').filter(r => r.student_id === student.id),
-    })
   },
   anonymise_student_secure: (db, a) => {
     const student = mutableTable(db, 'students').find(s => s.id === a.p_student_id)
@@ -801,10 +1133,6 @@ const RPCS: Record<string, RpcHandler> = {
     change(db, 'parent_student_links', [], removed)
     return ok(null)
   },
-  get_student_nfc_binding: (db, a) => {
-    const binding = readTable(db, 'nfc_chip_bindings').find(b => b.student_id === a.p_student_id && !b.revoked_at)
-    return ok(binding ? { chip_uid_suffix: binding.chip_uid_suffix, issued_at: binding.issued_at } : null)
-  },
   pair_nfc_chip: (db, a) => {
     const uid = String(a.p_chip_uid ?? '')
     const bindings = mutableTable(db, 'nfc_chip_bindings')
@@ -828,30 +1156,14 @@ const RPCS: Record<string, RpcHandler> = {
     change(db, 'nfc_chip_bindings', revoked)
     return ok(null)
   },
-  class_punctuality: (db, a) => {
-    const sessionIds = new Set(readTable(db, 'sessions')
-      .filter(s => s.class_id === a.p_class_id && String(s.session_date) >= a.p_from && String(s.session_date) <= a.p_to)
-      .map(s => s.id))
-    const rows = readTable(db, 'attendance_records').filter(r => sessionIds.has(r.session_id as string))
-    const present = rows.filter(r => r.status === 'present').length
-    const late = rows.filter(r => r.status === 'late').length
-    const absent = rows.filter(r => r.status === 'absent').length
-    return ok([{ present_count: present, late_count: late, absent_count: absent, total_count: rows.length, on_time_rate: present + late ? present / (present + late) : null }])
-  },
-  get_parent_children: () => ok([]),
-  get_parent_messages: (db, a) => ok(readTable(db, 'messages').filter(m => m.student_id === a.p_student_id)),
-  get_parent_result_slips: (db, a) => ok(readTable(db, 'result_slips').filter(r => r.student_id === a.p_student_id)),
-  get_parent_attendance_summary: () => ok([]),
-  get_parent_attendance_history: () => ok([]),
-  get_parent_dismissals: () => ok([]),
   send_parent_message: (db, a) => {
     const row: DemoRow = { id: newId(), sender_id: DEMO_USER_ID, recipient_id: null, student_id: a.p_student_id, subject: a.p_subject ?? null, body: a.p_body, sent_at: new Date(db.now()).toISOString(), read_at: null }
     mutableTable(db, 'messages').push(row)
     change(db, 'messages', [row])
     return ok([{ ...row, is_from_parent: true }])
   },
-  is_superadmin: () => ok(false),
   consume_invite_rate_limit: () => ok(true),
+  get_health_metrics: () => ok({ days: [] }),
   submit_app_events: () => ok(0),
   reserve_result_slip_upload: () => fail('File uploads are switched off in demo mode.'),
   finalize_result_slip_upload: () => fail('File uploads are switched off in demo mode.'),
@@ -887,15 +1199,27 @@ export function createDemoClient(db: DemoDatabase) {
   return {
     __demo: true as const,
     from: (table: string) => new DemoQuery(db, table),
-    rpc: (fn: string, args: Record<string, any> = {}) => {
-      const handler = RPCS[fn]
+    rpc: (fn: string, args: Record<string, any> = {}, options?: { count?: string }) => {
       const run = (): DemoResult => {
-        if (!handler) return fail(`${fn} is not available in demo mode.`)
         try {
-          return transact(db, () => handler(db, args))
+          // Read results can reference table rows, so detach them before returning to callers.
+          if (Object.hasOwn(READ_RPCS, fn)) return structuredClone(READ_RPCS[fn](db, args))
+          if (!Object.hasOwn(RPCS, fn)) return fail(`${fn} is not available in demo mode.`)
+          return transact(db, () => RPCS[fn](db, args))
         } catch (error) {
           return fail(error instanceof Error ? error.message : `${fn} failed in demo mode`)
         }
+      }
+      // PostgREST also applies filters, counts and page limits to set-returning RPCs.
+      if (['get_roster_for_date', 'get_my_classes', 'get_session_roster'].includes(fn)) {
+        const tables = {
+          get roster() {
+            const result = run()
+            if (result.error) throw new Error(result.error.message)
+            return result.data
+          },
+        }
+        return new DemoQuery({ tables, now: db.now }, 'roster').select('*', options)
       }
       // supabase-js RPC builders are thenable and allow chained modifiers.
       const builder: any = {
@@ -941,7 +1265,7 @@ export function createDemoClient(db: DemoDatabase) {
           return transact(db, () => {
             db.tables.profiles = (db.tables.profiles ?? []).filter(p => p.id !== userId)
             change(db, 'profiles', [], [userId])
-            return ok({})
+            return ok({ user: { id: userId } })
           })
         },
       },

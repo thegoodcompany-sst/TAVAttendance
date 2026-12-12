@@ -3,6 +3,7 @@
  * class IDs match iOS/TAVAttendance/Demo/DemoSeed.swift so QR codes printed
  * from the web demo scan on the iPad demo kiosk.
  */
+import { addDays } from '../date'
 import { DEMO_FEATURE_FLAGS, DEMO_USER_ID } from './constants'
 
 export type DemoRow = Record<string, unknown> & { id: string }
@@ -106,17 +107,13 @@ function demoGrade(studentN: number, subject: string, year: string, name: string
   return bands[(studentN * 7 + (subject === 'Math' ? 3 : 1)) % 5]
 }
 
+const singaporeDate = new Intl.DateTimeFormat('en-CA', {
+  timeZone: 'Asia/Singapore', year: 'numeric', month: '2-digit', day: '2-digit',
+})
+
 /** YYYY-MM-DD in Asia/Singapore. */
 export function sgDate(ms: number): string {
-  return new Intl.DateTimeFormat('en-CA', {
-    timeZone: 'Asia/Singapore', year: 'numeric', month: '2-digit', day: '2-digit',
-  }).format(new Date(ms))
-}
-
-function addDays(date: string, days: number): string {
-  const d = new Date(`${date}T00:00:00Z`)
-  d.setUTCDate(d.getUTCDate() + days)
-  return d.toISOString().slice(0, 10)
+  return singaporeDate.format(ms)
 }
 
 function sgTime(date: string, hour: number, minute: number): string {

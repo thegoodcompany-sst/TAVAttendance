@@ -1,6 +1,7 @@
 /* eslint-disable @typescript-eslint/no-explicit-any */
 import { createClient } from '@/lib/supabase/server'
 import { getAttendanceSummary } from '@/lib/queries/analytics'
+import { attendancePct } from './analytics-helpers'
 
 export type AwardCandidate = {
   studentId: string
@@ -10,13 +11,7 @@ export type AwardCandidate = {
   lateCount: number
 }
 
-/**
- * Award candidates aggregated from the `attendance_summary` view, which already
- * excludes study-space, inactive students and inactive classes (migration 016).
- * ponytail: the view is all-time, so ranking is lifetime — `period` on the award
- * row is the filing label, not a re-filter. Swap to per-month record queries if
- * awards must reflect a single month's attendance.
- */
+// Award periods label the awards. Candidate ranking uses lifetime attendance.
 export async function getAwardCandidates(): Promise<AwardCandidate[]> {
   const rows = await getAttendanceSummary()
   const agg = new Map<string, { name: string; total: number; attended: number; late: number }>()
@@ -33,7 +28,7 @@ export async function getAwardCandidates(): Promise<AwardCandidate[]> {
       studentId,
       studentName: v.name,
       totalSessions: v.total,
-      attendancePct: Math.round((v.attended / v.total) * 1000) / 10,
+      attendancePct: attendancePct(v.attended, v.total),
       lateCount: v.late,
     }))
 }

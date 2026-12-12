@@ -5,9 +5,9 @@ import { getAwardCandidates, getAwardsForPeriod } from '@/lib/queries/awards'
 import { todayInTz } from '@/lib/date'
 import { AwardsClient } from './awards-client'
 
+export const metadata = { title: 'Awards' }
 export const dynamic = 'force-dynamic'
 
-// Last 6 calendar months as YYYY-MM labels, current first.
 function recentPeriods(): string[] {
   const [y, m] = todayInTz().split('-').map(Number)
   const out: string[] = []
@@ -42,9 +42,10 @@ export default async function AwardsPage({
     .slice(0, 10)
 
   return (
-    <div className="max-w-5xl mx-auto space-y-6">
-      <PageHeader title="Awards" subtitle="Recognise attendance and punctuality" />
+    <div className="page-stack">
+      <PageHeader title="Awards" subtitle="Review each student’s record and recognise attendance or punctuality." />
       <AwardsClient
+        key={period}
         period={period}
         periods={periods}
         byAttendance={byAttendance}

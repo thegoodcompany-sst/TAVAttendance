@@ -1,98 +1,102 @@
 'use client'
 
-import { useState, useTransition } from 'react'
-import { useRouter } from 'next/navigation'
-import { Check, X, ArrowRight } from 'lucide-react'
+import { useState } from 'react'
+import { Check } from 'lucide-react'
 import { applyCorrection, rejectCorrection } from '@/app/actions/corrections'
 import type { PendingCorrection } from '@/lib/queries/pdpa'
+import { useActionFeedback } from '@/components/use-action-feedback'
 
-export function CorrectionRow({ request }: { request: PendingCorrection }) {
-  const router = useRouter()
-  const [error, setError] = useState<string | null>(null)
+const submitted = new Intl.DateTimeFormat('en-SG', {
+  timeZone: 'Asia/Singapore', day: 'numeric', month: 'short', year: 'numeric',
+})
+
+export function CorrectionRow({ request }: { request: Omit<PendingCorrection, 'studentId'> }) {
   const [rejecting, setRejecting] = useState(false)
   const [reviewNote, setReviewNote] = useState('')
-  const [isPending, startTransition] = useTransition()
+  const { pending, error, run, clearError } = useActionFeedback(
+    'Could not confirm your decision. Reload the requests before trying again.',
+  )
 
-  const handleApply = () => {
-    setError(null)
-    startTransition(async () => {
-      const { error } = await applyCorrection(request.id)
-      if (error) setError(error)
-      else router.refresh()
-    })
-  }
-
-  const handleReject = () => {
-    setError(null)
-    startTransition(async () => {
-      const { error } = await rejectCorrection(request.id, reviewNote)
-      if (error) setError(error)
-      else router.refresh()
-    })
-  }
+  const field = request.fieldName.replaceAll('_', ' ').replace(/^./, c => c.toUpperCase())
+  const subject = `${field} change for ${request.studentName}`
 
   return (
-    <div className="bg-white rounded-2xl p-5 shadow-card">
-      <div className="flex items-start justify-between gap-4">
-        <div className="min-w-0">
-          <p className="font-semibold text-sm">{request.studentName}</p>
-          <p className="text-xs text-muted-foreground mt-0.5">
-            Field: <code className="bg-muted px-1 py-0.5 rounded">{request.fieldName}</code>
-          </p>
-          <div className="mt-2 flex items-center gap-2 text-sm flex-wrap">
-            <span className="text-muted-foreground line-through">{request.currentValue || '—'}</span>
-            <ArrowRight size={13} className="text-muted-foreground" />
-            <span className="font-medium text-brand-ink">{request.requestedValue || '—'}</span>
+    <article className="panel text-sm [overflow-wrap:anywhere]">
+      <header className="panel-head">
+        <h3 className="font-bold text-brand-ink">{request.studentName} · {field}</h3>
+        <span className="text-muted-foreground">
+          Submitted <time dateTime={request.createdAt}>{submitted.format(new Date(request.createdAt))}</time>
+        </span>
+      </header>
+      <div className="panel-body space-y-4">
+        <dl className="grid sm:grid-cols-2">
+          <div className="rounded-t-xl bg-muted p-3 sm:rounded-l-xl sm:rounded-tr-none">
+            <dt className="text-muted-foreground">At submission</dt>
+            <dd className="mt-1 whitespace-pre-wrap font-medium">{request.currentValue || 'No value'}</dd>
           </div>
-        </div>
-        {!rejecting && (
-          <div className="flex items-center gap-2 flex-shrink-0">
+          <div className="rounded-b-xl bg-brand-soft p-3 sm:rounded-r-xl sm:rounded-bl-none">
+            <dt className="text-brand">Requested</dt>
+            <dd className="mt-1 whitespace-pre-wrap font-bold">{request.requestedValue || 'No value'}</dd>
+          </div>
+        </dl>
+        {error && <p className="notice notice-error" role="alert">{error}</p>}
+        {rejecting ? (
+          <>
+            <div>
+              <label className="field-label" htmlFor={`reason-${request.id}`}>Reason for rejection (optional)</label>
+              <input
+                id={`reason-${request.id}`}
+                autoFocus
+                disabled={pending}
+                autoComplete="off"
+                value={reviewNote}
+                onChange={e => setReviewNote(e.target.value)}
+                className="field"
+              />
+            </div>
+            <div className="flex flex-wrap justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => { setRejecting(false); setReviewNote(''); clearError() }}
+                disabled={pending}
+                className="btn btn-secondary"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                onClick={() => run(() => rejectCorrection(request.id, reviewNote))}
+                disabled={pending}
+                className="btn btn-danger"
+                aria-label={`Confirm rejection of ${subject}`}
+              >
+                {pending ? 'Rejecting…' : 'Confirm rejection'}
+              </button>
+            </div>
+          </>
+        ) : (
+          <div className="flex flex-wrap justify-end gap-2">
             <button
-              onClick={handleApply}
-              disabled={isPending}
-              className="inline-flex items-center gap-1 text-xs font-medium text-emerald-700 bg-emerald-50 hover:bg-emerald-100 px-2.5 py-1.5 rounded-lg transition-colors disabled:opacity-50"
+              type="button"
+              onClick={() => { clearError(); setRejecting(true) }}
+              disabled={pending}
+              className="btn btn-secondary"
+              aria-label={`Reject ${subject}`}
             >
-              <Check size={13} /> Apply
+              Reject
             </button>
             <button
-              onClick={() => setRejecting(true)}
-              disabled={isPending}
-              className="inline-flex items-center gap-1 text-xs font-medium text-destructive bg-destructive/8 hover:bg-destructive/15 px-2.5 py-1.5 rounded-lg transition-colors disabled:opacity-50"
+              type="button"
+              onClick={() => run(() => applyCorrection(request.id))}
+              disabled={pending}
+              className="btn btn-primary"
+              aria-label={`Apply change to ${field} for ${request.studentName}`}
             >
-              <X size={13} /> Reject
+              <Check size={16} aria-hidden="true" /> {pending ? 'Applying…' : 'Apply change'}
             </button>
           </div>
         )}
       </div>
-
-      {rejecting && (
-        <div className="mt-4 space-y-2">
-          <input
-            value={reviewNote}
-            onChange={e => setReviewNote(e.target.value)}
-            placeholder="Reason for rejection (optional)"
-            className="w-full rounded-lg border border-input bg-white px-3 py-2 text-sm focus:border-brand focus:outline-none focus:ring-2 focus:ring-brand/20"
-          />
-          <div className="flex items-center gap-2">
-            <button
-              onClick={handleReject}
-              disabled={isPending}
-              className="text-xs font-medium text-destructive hover:text-destructive/80 disabled:opacity-50"
-            >
-              {isPending ? 'Rejecting…' : 'Confirm reject'}
-            </button>
-            <span className="text-muted-foreground text-xs">·</span>
-            <button
-              onClick={() => setRejecting(false)}
-              className="text-xs text-muted-foreground hover:text-foreground"
-            >
-              Cancel
-            </button>
-          </div>
-        </div>
-      )}
-
-      {error && <p className="mt-3 text-xs text-destructive">{error}</p>}
-    </div>
+    </article>
   )
 }

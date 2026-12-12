@@ -1,47 +1,84 @@
 'use client'
 
-import { useState, useTransition } from 'react'
+import { useActionFeedback } from '@/components/use-action-feedback'
 import { useRouter } from 'next/navigation'
 import { saveClass } from '@/app/actions/mobile'
 import type { MobileClass } from '@/lib/mobile-queries'
 
 const weekdays = ['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday', 'Sunday']
-const field = 'min-h-12 w-full rounded-2xl border border-input bg-white px-3 text-base outline-none focus:ring-2 focus:ring-brand/20'
+const durations = [30, 45, 60, 75, 90, 105, 120, 150, 180, 210, 240]
 
 export function MobileClassForm({ initial }: { initial?: MobileClass }) {
   const router = useRouter()
-  const [name, setName] = useState(initial?.name ?? '')
-  const [subject, setSubject] = useState(initial?.subject ?? '')
-  const [level, setLevel] = useState(initial?.level ?? '')
-  const [scheduleDay, setScheduleDay] = useState(initial?.scheduleDay ?? '')
-  const [scheduleTime, setScheduleTime] = useState(initial?.scheduleTime?.slice(0, 5) ?? '')
-  const [durationMinutes, setDurationMinutes] = useState(initial?.durationMinutes ?? 90)
-  const [error, setError] = useState<string | null>(null)
-  const [isPending, startTransition] = useTransition()
+  const { pending: isPending, error, run } = useActionFeedback(
+    'We couldn’t confirm the save. Check the class list before trying again.',
+  )
+  const duration = initial?.durationMinutes ?? 90
 
-  function submit(event: React.FormEvent) {
+  function submit(event: React.FormEvent<HTMLFormElement>) {
     event.preventDefault()
-    setError(null)
-    startTransition(async () => {
-      const result = await saveClass({ id: initial?.id, name, subject, level, scheduleDay, scheduleTime, durationMinutes })
-      if (result.error) return setError(result.error)
+    const form = new FormData(event.currentTarget)
+    run(async () => {
+      const result = await saveClass({
+        id: initial?.id,
+        name: String(form.get('name')),
+        subject: String(form.get('subject')),
+        level: String(form.get('level')),
+        scheduleDay: String(form.get('scheduleDay')),
+        scheduleTime: String(form.get('scheduleTime')),
+        durationMinutes: Number(form.get('durationMinutes')),
+      })
+      if (result.error) return result
       router.push(`/mobile/classes/${result.classId}`)
-      router.refresh()
+      return result
     })
   }
 
-  return <form onSubmit={submit} className="space-y-4 rounded-[1.75rem] border border-brand/10 bg-white p-5 shadow-card">
-    <label className="block space-y-1.5"><span className="text-sm font-bold">Class name</span><input required value={name} onChange={event => setName(event.target.value)} className={field} placeholder="Sec 2 Math" /></label>
-    <div className="grid grid-cols-2 gap-3">
-      <label className="block space-y-1.5"><span className="text-sm font-bold">Subject</span><select value={subject} onChange={event => setSubject(event.target.value)} className={field}><option value="">—</option><option>Math</option><option>English</option></select></label>
-      <label className="block space-y-1.5"><span className="text-sm font-bold">Level</span><input value={level} onChange={event => setLevel(event.target.value)} className={field} placeholder="Sec 2" /></label>
-    </div>
-    <div className="grid grid-cols-2 gap-3">
-      <label className="block space-y-1.5"><span className="text-sm font-bold">Day</span><select value={scheduleDay} onChange={event => setScheduleDay(event.target.value)} className={field}><option value="">Flexible</option>{weekdays.map(day => <option key={day}>{day}</option>)}</select></label>
-      <label className="block space-y-1.5"><span className="text-sm font-bold">Time</span><input type="time" value={scheduleTime} onChange={event => setScheduleTime(event.target.value)} className={field} /></label>
-    </div>
-    <label className="block space-y-1.5"><span className="text-sm font-bold">Duration</span><select value={durationMinutes} onChange={event => setDurationMinutes(Number(event.target.value))} className={field}>{[30,45,60,75,90,105,120,150,180,210,240].map(value => <option key={value} value={value}>{value} minutes</option>)}</select></label>
-    {error && <p role="alert" className="rounded-xl bg-red-50 px-3 py-2 text-sm text-red-700">{error}</p>}
-    <button disabled={isPending} className="min-h-13 w-full rounded-2xl bg-brand text-sm font-black text-white">{isPending ? 'Saving…' : initial ? 'Save class' : 'Add class'}</button>
-  </form>
+  return (
+    <form onSubmit={submit} className="panel panel-body space-y-5">
+      <fieldset disabled={isPending} className="grid min-w-0 gap-4 min-[420px]:grid-cols-2">
+        <label className="col-span-full">
+          <span className="field-label">Class name</span>
+          <input className="field" name="name" required defaultValue={initial?.name} placeholder="Sec 2 Math" />
+        </label>
+        <label>
+          <span className="field-label">Subject</span>
+          <select className="field" name="subject" defaultValue={initial?.subject ?? ''}>
+            <option value="">No subject</option>
+            <option>Math</option>
+            <option>English</option>
+            {initial?.subject && !['Math', 'English'].includes(initial.subject) && <option>{initial.subject}</option>}
+          </select>
+        </label>
+        <label>
+          <span className="field-label">Level</span>
+          <input className="field" name="level" defaultValue={initial?.level ?? ''} placeholder="Sec 2" />
+        </label>
+      </fieldset>
+      <fieldset disabled={isPending} className="grid min-w-0 gap-4 border-t pt-4 min-[420px]:grid-cols-2 sm:grid-cols-3">
+        <label>
+          <span className="field-label">Day</span>
+          <select className="field" name="scheduleDay" defaultValue={initial?.scheduleDay ?? ''}>
+            <option value="">Flexible</option>
+            {weekdays.map(day => <option key={day}>{day}</option>)}
+          </select>
+        </label>
+        <label className="min-w-0">
+          <span className="field-label">Start time</span>
+          <input type="time" className="field min-w-0" name="scheduleTime" defaultValue={initial?.scheduleTime?.slice(0, 5)} />
+        </label>
+        <label>
+          <span className="field-label">Duration</span>
+          <select className="field" name="durationMinutes" defaultValue={duration}>
+            {!durations.includes(duration) && <option value={duration}>{duration} minutes</option>}
+            {durations.map(value => <option key={value} value={value}>{value} minutes</option>)}
+          </select>
+        </label>
+      </fieldset>
+      {error && <p role="alert" className="notice notice-error">{error}</p>}
+      <button disabled={isPending} className="btn btn-primary w-full">
+        {isPending ? 'Saving…' : initial ? 'Save class' : 'Add class'}
+      </button>
+    </form>
+  )
 }

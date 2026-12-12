@@ -3,8 +3,10 @@ import QRCode from 'qrcode'
 import { PageHeader } from '@/components/dashboard/page-header'
 import { isFeatureEnabled } from '@/lib/feature-flags'
 import { getAllStudents } from '@/lib/queries/students'
+import { StudentsBackLink } from '../back-link'
 import { PrintButton } from './print-button'
 
+export const metadata = { title: 'Student QR codes' }
 export const dynamic = 'force-dynamic'
 
 export default async function StudentQrPage() {
@@ -12,37 +14,40 @@ export default async function StudentQrPage() {
 
   const students = await getAllStudents()
 
-  // Payload is the raw student UUID, matching the iOS kiosk QR scanner.
-  const codes = await Promise.all(
-    students.map(async s => ({
-      id: s.id,
-      fullName: s.fullName,
-      svg: await QRCode.toString(s.id, { type: 'svg', margin: 1 }),
-    }))
-  )
+  // The kiosk reads the raw UUID. Keep names outside the QR payload.
+  const codes = await Promise.all(students.map(async ({ id, fullName }) => ({
+    id, fullName, svg: await QRCode.toString(id, { type: 'svg', margin: 4 }),
+  })))
 
   return (
-    <div className="max-w-5xl mx-auto space-y-6">
-      <PageHeader className="print:hidden" title="Student QR codes" subtitle={`${students.length} active students`}>
-        <PrintButton />
+    <div className="page-stack print:space-y-0">
+      <StudentsBackLink />
+      <PageHeader
+        className="print:hidden"
+        title="Student QR codes"
+        subtitle={`${codes.length} active student${codes.length === 1 ? '' : 's'}`}
+      >
+        {codes.length > 0 && <PrintButton />}
       </PageHeader>
 
       {codes.length === 0 ? (
-        <div className="bg-white rounded-3xl p-12 text-center shadow-card">
-          <p className="text-sm text-muted-foreground">No active students found.</p>
-        </div>
+        <p className="panel empty-state">No active students to print.</p>
       ) : (
-        <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 gap-4 print:grid-cols-3">
-          {codes.map(c => (
-            <div
-              key={c.id}
-              className="bg-white rounded-2xl border border-border p-4 flex flex-col items-center gap-2 break-inside-avoid"
+        <ul className="grid grid-cols-[repeat(auto-fit,minmax(min(100%,11rem),1fr))] gap-4 print:grid-cols-3 print:gap-0">
+          {codes.map(({ id, fullName, svg }) => (
+            <li
+              key={id}
+              className="panel flex break-inside-avoid flex-col items-center p-3 print:rounded-none print:border-dashed print:border-slate-500 print:p-1 print:shadow-none"
             >
-              <div className="w-full aspect-square [&>svg]:w-full [&>svg]:h-full" dangerouslySetInnerHTML={{ __html: c.svg }} />
-              <p className="text-sm font-medium text-center leading-tight">{c.fullName}</p>
-            </div>
+              <div
+                aria-hidden
+                className="aspect-square w-full max-w-44 print:max-w-[42mm] [&>svg]:size-full"
+                dangerouslySetInnerHTML={{ __html: svg }}
+              />
+              <p className="mb-1 text-center text-sm font-semibold wrap-anywhere print:text-black">{fullName}</p>
+            </li>
           ))}
-        </div>
+        </ul>
       )}
     </div>
   )
