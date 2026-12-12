@@ -24,22 +24,36 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import com.example.tavattendance.core.Analytics
 import com.example.tavattendance.core.AnalyticsEventType
 import com.example.tavattendance.core.SafeLog
+import com.example.tavattendance.core.SupabaseClient
 import com.example.tavattendance.core.TrackScreen
 import com.example.tavattendance.data.models.Session
 import com.example.tavattendance.data.models.RetrospectiveSessionRules
-import com.example.tavattendance.data.models.TAVClass
 import com.example.tavattendance.data.service.AttendanceService
 import com.example.tavattendance.data.service.FeatureFlags
 import com.example.tavattendance.data.service.KioskAttendanceDataSource
+import com.example.tavattendance.data.service.SessionEndResult
+import com.example.tavattendance.data.service.autoEndIfExpired
+import com.example.tavattendance.data.service.startTodaySession
+import com.example.tavattendance.data.store.PendingAttendanceOwnership
+import com.example.tavattendance.data.store.PendingAttendanceStore
+import io.github.jan.supabase.auth.auth
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
-import java.text.SimpleDateFormat
-import java.util.*
+import java.time.ZoneId
 
 class SessionListViewModel(app: Application) : AndroidViewModel(app) {
+    private val pendingStore = PendingAttendanceStore(app)
+    private var owner: PendingAttendanceOwnership.Token? = null
+    var endNotice by mutableStateOf<String?>(null)
+        private set
+
     private val _sessions = MutableStateFlow<List<Session>>(emptyList())
     val sessions = _sessions.asStateFlow()
 
@@ -69,123 +83,122 @@ class SessionListViewModel(app: Application) : AndroidViewModel(app) {
     fun clearSnackbar() { _snackbarMessage.value = null }
 
     private var classId: String = ""
-    private var tavClass: TAVClass? = null
+    private var loading: Job? = null
 
     fun init(classId: String) {
         this.classId = classId
-        viewModelScope.launch {
-            // A fetchClass failure must not abort the coroutine (which would leave the
-            // screen stuck loading); a null class just disables scheduled auto-end.
-            tavClass = runCatching { AttendanceService.fetchClass(classId) }.getOrNull()
-            _canManageSessions.value = tavClass?.canManageSessions == true
-            _canOperateToday.value = tavClass?.canOperateTodaySession == true
-            loadSessions()
-        }
+        loadSessions()
     }
 
     fun loadSessions() {
-        viewModelScope.launch {
-            val hadData = _sessions.value.isNotEmpty()
-            if (!hadData) _isLoading.value = true
+        if (loading?.isActive == true) return
+        loading = viewModelScope.launch {
+            _isLoading.value = true
             _loadError.value = null
-            runCatching { AttendanceService.fetchSessions(classId) }
-                .onSuccess {
-                    _sessions.value = it
-                    autoEndIfExpired()
-                }
-                .onFailure { e ->
-                    SafeLog.error("SessionList", "fetchSessions failed", e)
-                    _loadError.value = "Failed to load sessions: ${e.localizedMessage ?: e.javaClass.simpleName}"
-                    if (_sessions.value.isNotEmpty()) {
-                        _snackbarMessage.value = _loadError.value
+            _canManageSessions.value = false
+            _canOperateToday.value = false
+            endNotice = null
+            owner = SupabaseClient.client.auth.currentUserOrNull()?.id?.let(pendingStore::ownerToken)
+            try {
+                coroutineScope {
+                    val sessions = async { AttendanceService.fetchSessions(classId) }
+                    val permissions = checkNotNull(AttendanceService.fetchClass(classId))
+                    _sessions.value = sessions.await()
+                    owner?.ensureActive()
+                    try {
+                        if (autoEndIfExpired(permissions, _sessions.value, end = ::endSession) == SessionEndResult.ENDED) {
+                            _sessions.value = AttendanceService.fetchSessions(classId)
+                        }
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: Exception) {
+                        SafeLog.error("SessionList", "autoEndIfExpired failed", e)
+                        _snackbarMessage.value = "Failed to auto-end class."
+                        _sessions.value = AttendanceService.fetchSessions(classId)
                     }
+                    _canManageSessions.value = permissions.canManageSessions
+                    _canOperateToday.value = permissions.canOperateTodaySession
                 }
-            _isLoading.value = false
+            } catch (e: CancellationException) {
+                _loadError.value = "Session loading was interrupted."
+                throw e
+            } catch (e: Exception) {
+                SafeLog.error("SessionList", "loadSessions failed", e)
+                _loadError.value = "Could not load sessions or class permissions."
+            } finally {
+                _isLoading.value = false
+            }
         }
     }
 
-    private fun autoEndIfExpired() {
-        if (!_canOperateToday.value) return
-        val today = KioskAttendanceDataSource.singaporeDateIso()
-        val session = _sessions.value.firstOrNull { it.sessionDate == today } ?: return
-        if (session.startedAt == null || session.endedAt != null) return
-        val endTime = computeScheduledEndTime() ?: return
-
-        val startedAt = runCatching {
-            java.time.Instant.parse(session.startedAt).let { Date(it.toEpochMilli()) }
-        }.getOrNull() ?: return
-
-        if (startedAt >= endTime || Date() <= endTime) return
-
-        viewModelScope.launch {
-            runCatching { AttendanceService.endSession(session.id) }
-                .onFailure { e ->
-                    SafeLog.error("SessionList", "autoEndIfExpired failed", e)
-                    _snackbarMessage.value = "Failed to auto-end class: ${e.localizedMessage ?: e.javaClass.simpleName}"
-                }
-            runCatching { _sessions.value = AttendanceService.fetchSessions(classId) }
+    private suspend fun endSession(id: String): SessionEndResult {
+        val result = AttendanceService.endSession(id, owner, pendingStore)
+        endNotice = when (result) {
+            SessionEndResult.PENDING ->
+                "This class is still open. Return to Class to sync or correct pending marks before ending it."
+            SessionEndResult.UNAVAILABLE ->
+                "Could not check offline marks. Reopen the class and verify the register before trying again."
+            SessionEndResult.ENDED -> null
         }
-    }
-
-    private fun computeScheduledEndTime(): Date? {
-        val cls = tavClass ?: return null
-        return KioskAttendanceDataSource.scheduledEndTime(cls.scheduleTime, cls.durationMinutes)
+        return result
     }
 
     fun startTodayClass(onSessionReady: (Session) -> Unit) {
+        if (_isStarting.value || _isEnding.value) return
         if (!_canOperateToday.value) {
             _snackbarMessage.value = "You are not assigned to today's session."
             return
         }
         viewModelScope.launch {
             _isStarting.value = true
-            runCatching {
-                val session = AttendanceService.getOrCreateTodaySession(classId = classId)
-                if (session.startedAt == null) {
-                    AttendanceService.startSession(id = session.id)
-                }
+            try {
+                val session = startTodaySession(
+                    classId = classId,
+                    today = KioskAttendanceDataSource.singaporeDateIso(),
+                    sessions = _sessions.value,
+                    getOrCreate = AttendanceService::getOrCreateTodaySession,
+                    start = AttendanceService::startSession,
+                )
                 Analytics.track(AnalyticsEventType.TAP, "start_session",
                     buildJsonObject { put("screen", "session_list") })
-                runCatching { _sessions.value = AttendanceService.fetchSessions(classId) }
-                val fresh = _sessions.value.firstOrNull { it.id == session.id } ?: session
-                onSessionReady(fresh)
-            }.onFailure { e ->
+                onSessionReady(session)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
                 SafeLog.error("SessionList", "startTodayClass failed", e)
-                _snackbarMessage.value = "Failed to start class: ${e.localizedMessage ?: e.javaClass.simpleName}"
+                _snackbarMessage.value = "Failed to start class."
+                loadSessions()
+            } finally {
+                _isStarting.value = false
             }
-            _isStarting.value = false
         }
     }
 
     fun openTodayClass(session: Session, onSessionReady: (Session) -> Unit) {
-        viewModelScope.launch {
-            _isStarting.value = true
-            runCatching {
-                runCatching { _sessions.value = AttendanceService.fetchSessions(classId) }
-                val fresh = _sessions.value.firstOrNull { it.id == session.id } ?: session
-                onSessionReady(fresh)
-            }.onFailure { e ->
-                SafeLog.error("SessionList", "openTodayClass failed", e)
-                _snackbarMessage.value = "Failed to open class: ${e.localizedMessage ?: e.javaClass.simpleName}"
-            }
-            _isStarting.value = false
+        // Navigation only needs the ID and date. The roster verifies editability on arrival.
+        runCatching { onSessionReady(session) }.onFailure { e ->
+            SafeLog.error("SessionList", "openTodayClass failed", e)
+            _snackbarMessage.value = "Failed to open class: ${e.localizedMessage ?: e.javaClass.simpleName}"
         }
     }
 
     fun endTodayClass(session: Session) {
-        if (!_canOperateToday.value) return
+        if (!_canOperateToday.value || _isEnding.value || _isStarting.value) return
         viewModelScope.launch {
             _isEnding.value = true
-            runCatching {
-                AttendanceService.endSession(id = session.id)
+            try {
+                if (endSession(session.id) != SessionEndResult.ENDED) return@launch
                 Analytics.track(AnalyticsEventType.TAP, "end_session",
                     buildJsonObject { put("screen", "session_list") })
-                runCatching { _sessions.value = AttendanceService.fetchSessions(classId) }
-            }.onFailure { e ->
+                loadSessions()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
                 SafeLog.error("SessionList", "endTodayClass failed", e)
-                _snackbarMessage.value = "Failed to end class: ${e.localizedMessage ?: e.javaClass.simpleName}"
+                _snackbarMessage.value = "Failed to end class. Check the register and retry."
+            } finally {
+                _isEnding.value = false
             }
-            _isEnding.value = false
         }
     }
 }
@@ -241,15 +254,8 @@ fun SessionListScreen(
     }
 
     val todayStr = KioskAttendanceDataSource.singaporeDateIso()
-    val todaySession = sessions.firstOrNull { it.sessionDate == todayStr }
-
-    val displayFmt = SimpleDateFormat("yyyy-MM-dd", Locale.US)
-    val prettyFmt = SimpleDateFormat("MMM d, yyyy", Locale.US)
-    val timeFmt = SimpleDateFormat("h:mm a", Locale.US)
-
-    fun formatDate(iso: String): String = runCatching {
-        prettyFmt.format(requireNotNull(displayFmt.parse(iso)))
-    }.getOrDefault(iso)
+    val todaySession = remember(sessions, todayStr) { sessions.firstOrNull { it.sessionDate == todayStr } }
+    val pastSessions = remember(sessions, todayStr) { sessions.filter { it.sessionDate != todayStr } }
 
     Scaffold(
         snackbarHost = { SnackbarHost(snackbarHostState) },
@@ -262,7 +268,7 @@ fun SessionListScreen(
                     }
                 },
                 actions = {
-                    if (retrospectiveEnabled && canManageSessions) {
+                    if (retrospectiveEnabled && canManageSessions && !isLoading && loadError == null) {
                         IconButton(onClick = onAddPastSession) {
                             Icon(Icons.Default.Add, contentDescription = "Add past session")
                         }
@@ -279,11 +285,11 @@ fun SessionListScreen(
             )
         }
     ) { padding ->
-        if (isLoading && sessions.isEmpty()) {
+        if (isLoading) {
             Box(Modifier.fillMaxSize().padding(padding), contentAlignment = Alignment.Center) {
                 CircularProgressIndicator()
             }
-        } else if (loadError != null && sessions.isEmpty()) {
+        } else if (loadError != null) {
             Box(Modifier.fillMaxSize().padding(padding), contentAlignment = Alignment.Center) {
                 Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.padding(24.dp)) {
                     Text(loadError!!, color = MaterialTheme.colorScheme.error)
@@ -299,14 +305,13 @@ fun SessionListScreen(
                         canOperateToday = canOperateToday,
                         isStarting = isStarting,
                         isEnding = isEnding,
-                        timeFmt = timeFmt,
+                        endNotice = vm.endNotice,
                         onStart = { vm.startTodayClass(onSessionClick) },
                         onOpen = { session -> vm.openTodayClass(session, onSessionClick) },
                         onEnd = { session -> vm.endTodayClass(session) }
                     )
                 }
 
-                val pastSessions = sessions.filter { it.sessionDate != todayStr }
                 if (pastSessions.isEmpty()) {
                     item {
                         Text(
@@ -326,7 +331,7 @@ fun SessionListScreen(
                     }
                     items(pastSessions, key = { it.id }) { session ->
                         ListItem(
-                            headlineContent = { Text(formatDate(session.sessionDate)) },
+                            headlineContent = { Text(remember(session.sessionDate) { sessionDateLabel(session.sessionDate) }) },
                             supportingContent = {
                                 session.topic?.takeIf { it.isNotBlank() }?.let { Text(it) }
                             },
@@ -352,12 +357,13 @@ private fun TodayClassControls(
     canOperateToday: Boolean,
     isStarting: Boolean,
     isEnding: Boolean,
-    timeFmt: SimpleDateFormat,
+    endNotice: String?,
     onStart: () -> Unit,
     onOpen: (Session) -> Unit,
     onEnd: (Session) -> Unit
 ) {
     val busy = isStarting || isEnding
+    val zone = ZoneId.systemDefault()
 
     when {
         !canOperateToday -> {
@@ -380,12 +386,10 @@ private fun TodayClassControls(
         }
         session.endedAt != null -> {
             // Ended sessions are immutable; allow read-only roster review.
-            val endedDate = runCatching {
-                java.time.Instant.parse(session.endedAt).let { Date(it.toEpochMilli()) }
-            }.getOrNull()
+            val endedTime = remember(session.endedAt, zone) { attendanceTimeLabel(session.endedAt, zone) }
             TodayActionCard(
                 title = "View Ended Class",
-                subtitle = endedDate?.let { "Ended ${timeFmt.format(it)}" },
+                subtitle = endedTime?.let { "Ended $it" },
                 color = if (busy) MaterialTheme.colorScheme.primary.copy(alpha = 0.5f)
                         else MaterialTheme.colorScheme.primary,
                 showSpinner = isStarting,
@@ -395,21 +399,22 @@ private fun TodayClassControls(
         }
         else -> {
             // In progress — return or end
-            val startedDate = runCatching {
-                java.time.Instant.parse(session.startedAt).let { Date(it.toEpochMilli()) }
-            }.getOrNull()
+            val startedTime = remember(session.startedAt, zone) { attendanceTimeLabel(session.startedAt, zone) }
             TodayActionCard(
                 title = "Return to Class",
-                subtitle = startedDate?.let { "Started ${timeFmt.format(it)}" },
+                subtitle = startedTime?.let { "Started $it" },
                 color = Color(0xFF34C759),
                 showSpinner = isStarting,
                 enabled = !busy,
                 onClick = { onOpen(session) }
             )
             Spacer(Modifier.height(4.dp))
+            if (endNotice != null) {
+                Text(endNotice, color = MaterialTheme.colorScheme.error, modifier = Modifier.padding(16.dp))
+            }
             EndClassRow(
                 isEnding = isEnding,
-                enabled = !busy,
+                enabled = !busy && endNotice == null,
                 onClick = { onEnd(session) }
             )
         }

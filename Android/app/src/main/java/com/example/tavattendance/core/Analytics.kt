@@ -4,15 +4,22 @@ import android.app.ActivityManager
 import android.app.ApplicationExitInfo
 import android.content.Context
 import android.os.Build
-import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
+import androidx.core.content.edit
+import com.example.tavattendance.data.models.Profile
 import com.example.tavattendance.data.service.FeatureFlags
-import io.github.jan.supabase.postgrest.postgrest
+import io.github.jan.supabase.SupabaseClient as Supabase
+import io.github.jan.supabase.auth.auth
+import io.github.jan.supabase.postgrest.Postgrest
 import io.github.jan.supabase.postgrest.rpc
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.serialization.SerialName
@@ -70,14 +77,15 @@ object Analytics {
     private val NRIC_RE = Regex("""\b[STFGM]\d{7}[A-Z]\b""", RegexOption.IGNORE_CASE)
 
     private val lock = Any()
-    /** Buffered events awaiting the next flush. Internal for tests. */
-    internal val buffer = mutableListOf<AppEvent>()
-    private val sessionId = UUID.randomUUID().toString()
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    internal val buffer = ArrayDeque<AppEvent>()
+    private class Account(val userId: String, val role: String) {
+        val sessionId = UUID.randomUUID().toString()
+        val sends = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    }
 
-    /** Set from `AuthViewModel` after the session/profile resolve. */
-    var userId: String? = null
-    var role: String? = null
+    private var account: Account? = null
+    internal val userId get() = synchronized(lock) { account?.userId }
+    internal val role get() = synchronized(lock) { account?.role }
     private var appVersion: String? = null
     private var device: String? = null
     private var started = false
@@ -85,6 +93,13 @@ object Analytics {
     private val enabled: Boolean get() = FeatureFlags.isEnabled(FeatureFlags.ANALYTICS)
 
     // MARK: lifecycle
+
+    internal fun setAccount(profile: Profile?): Unit = synchronized(lock) {
+        if (profile != null && account?.userId == profile.id && account?.role == profile.role) return
+        account?.sends?.cancel()
+        buffer.clear()
+        account = profile?.let { Account(it.id, it.role) }
+    }
 
     /**
      * Stamps device/version context, checks for a crash since last launch, starts
@@ -98,10 +113,10 @@ object Analytics {
         }.getOrNull()
         device = Build.MODEL
         checkForCrash(context)
-        scope.launch {
+        CoroutineScope(Dispatchers.IO).launch {
             while (isActive) {
                 delay(30_000)
-                flush()
+                flushNow()
             }
         }
         track(AnalyticsEventType.OPS, "app_launch", buildJsonObject { put("cold", true) })
@@ -110,35 +125,24 @@ object Analytics {
     // MARK: capture
 
     /** Public entry point — no-op while the flag is OFF. */
-    fun track(type: AnalyticsEventType, name: String, properties: JsonObject = EMPTY) {
+    fun track(type: AnalyticsEventType, name: String, properties: JsonObject = EMPTY): Unit = synchronized(lock) {
+        val owner = account ?: return
         if (!enabled) return
-        record(type, name, properties)
-    }
-
-    /** Buffers unconditionally (no flag gate). The seam used by [track] and tests. */
-    internal fun record(type: AnalyticsEventType, name: String, properties: JsonObject = EMPTY) {
-        val event = AppEvent(
+        if (buffer.size == MAX_BUFFERED) buffer.removeFirst()
+        buffer += AppEvent(
             occurredAt = Instant.now().toString(),
-            userId = userId,
-            role = role,
+            userId = owner.userId,
+            role = owner.role,
             platform = PLATFORM,
             appVersion = appVersion,
-            sessionId = sessionId,
+            sessionId = owner.sessionId,
             eventType = type.raw,
             name = name,
             properties = properties,
             device = device
         )
-        synchronized(lock) {
-            buffer.add(event)
-            // Long offline stretches must not grow the buffer without bound; shed oldest.
-            if (buffer.size > MAX_BUFFERED) {
-                repeat(buffer.size - MAX_BUFFERED) { buffer.removeAt(0) }
-            }
-        }
     }
 
-    /** Handled-error funnel. `screen`/`message` are technical strings — never student names. */
     fun trackError(screen: String, error: Throwable) {
         track(AnalyticsEventType.ERROR, "handled_error", buildJsonObject {
             // Exception messages can echo submitted row values. Keep only the
@@ -154,31 +158,39 @@ object Analytics {
         .replace(NRIC_RE, "[identifier]")
         .take(200)
 
-    /** Fire-and-forget flush (app background / onStop). */
-    fun flushNow() { scope.launch { flush() } }
-
     // MARK: flush
 
-    /**
-     * Sends the buffered batch, **dropping it on any failure** — the buffer is
-     * cleared before the send, so a throwing [sink] simply discards those events.
-     * [sink] is injectable for tests; production uses the Supabase insert.
-     */
-    internal suspend fun flush(sink: suspend (List<AppEvent>) -> Unit) {
-        val batch: List<AppEvent>
+    internal fun flush(sink: suspend (List<AppEvent>) -> Unit): Job? =
         synchronized(lock) {
-            if (buffer.isEmpty()) return
-            batch = buffer.toList()
+            val owner = account ?: return null
+            if (buffer.isEmpty() || !enabled) return null
+            val batch = buffer.toList()
             buffer.clear()
+            owner.sends.launch {
+                try {
+                    sink(batch)
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (_: Exception) {
+                    // Telemetry is best effort. Never replay a failed batch under a new session.
+                }
+            }
         }
-        runCatching { sink(batch) }
-    }
 
-    suspend fun flush() = flush { batch ->
+    internal fun flushNow(client: () -> Supabase = { SupabaseClient.client }) = flush { batch ->
+        val db = client()
+        val owner = batch.first().userId ?: return@flush
+        val session = db.auth.currentSessionOrNull() ?: return@flush
+        if (session.user?.id != owner) return@flush
+        // submit_app_events stamps auth.uid(), ignoring the actor in the payload.
+        val sender = Postgrest.create(db, Postgrest.createConfig { jwtToken = session.accessToken })
         batch.chunked(100).forEach { chunk ->
-            SupabaseClient.client.postgrest.rpc("submit_app_events", buildJsonObject {
+            val params = buildJsonObject {
                 put("p_events", Json.encodeToJsonElement(chunk))
-            })
+            }
+            currentCoroutineContext().ensureActive()
+            if (!enabled || db.auth.currentUserOrNull()?.id != owner) return@flush
+            sender.rpc("submit_app_events", params)
         }
     }
 
@@ -186,8 +198,8 @@ object Analytics {
 
     private fun checkForCrash(context: Context) {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) return
-        runCatching {
-            val am = context.getSystemService(ActivityManager::class.java) ?: return@runCatching
+        try {
+            val am = context.getSystemService(ActivityManager::class.java) ?: return
             val prefs = context.getSharedPreferences("analytics", Context.MODE_PRIVATE)
             val watermark = prefs.getLong("crash_watermark", 0L)
             var newest = watermark
@@ -202,16 +214,12 @@ object Analytics {
                 }
                 track(AnalyticsEventType.CRASH, "crash_detected", buildJsonObject {
                     put("mechanism", mechanism)
-                    put("reason", info.description ?: "unknown")
+                    put("reason", "code:${info.reason}")
                 })
             }
-            prefs.edit().putLong("crash_watermark", newest).apply()
+            prefs.edit { putLong("crash_watermark", newest) }
+        } catch (_: RuntimeException) {
+            // Exit history may be unavailable on a managed device.
         }
     }
-}
-
-/** One line per staff screen — emits a `screen_view` on first composition. */
-@Composable
-fun TrackScreen(name: String) {
-    LaunchedEffect(Unit) { Analytics.track(AnalyticsEventType.SCREEN_VIEW, name) }
 }

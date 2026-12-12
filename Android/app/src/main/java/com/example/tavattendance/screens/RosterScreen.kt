@@ -1,7 +1,6 @@
 package com.example.tavattendance.screens
 
 import android.app.Application
-import android.content.Context
 import android.net.ConnectivityManager
 import android.net.Network
 import android.net.NetworkCapabilities
@@ -36,19 +35,51 @@ import com.example.tavattendance.data.store.syncOfflineAttendance
 import com.example.tavattendance.data.service.AttendanceService
 import com.example.tavattendance.data.service.FeatureFlags
 import com.example.tavattendance.data.service.KioskAttendanceDataSource
+import com.example.tavattendance.data.service.SessionEndResult
+import com.example.tavattendance.data.store.PendingAttendanceOwnership
 import com.example.tavattendance.data.store.shouldQueueAttendanceFailure
-import com.example.tavattendance.data.store.PendingAttendanceRecord
 import com.example.tavattendance.data.store.PendingAttendanceStore
 import com.example.tavattendance.data.store.observedServerMarkedAt
 import io.github.jan.supabase.auth.auth
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.channels.awaitClose
 import kotlinx.coroutines.flow.*
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
-import java.text.SimpleDateFormat
 import java.time.Instant
-import java.util.*
+import java.time.ZoneId
+
+private const val QUEUE_UNAVAILABLE = "Could not check offline marks. Reopen the register and try again."
+
+internal enum class RosterControls { EDITABLE, DISABLED, READ_ONLY }
+
+internal fun rosterControls(loaded: Boolean, editable: Boolean, busy: Boolean): RosterControls = when {
+    !loaded -> RosterControls.DISABLED
+    !editable -> RosterControls.READ_ONLY
+    busy -> RosterControls.DISABLED
+    else -> RosterControls.EDITABLE
+}
+
+internal fun RosterMark.readOnlyText(pending: Boolean): String {
+    val label = if (status == null) "Unmarked" else AttendanceStatusLabel.rosterText(status, absenceInformed)
+    return if (pending) "$label · Pending sync" else label
+}
+
+internal class SessionNotesDraft(
+    private val sessionId: String,
+    private val owner: PendingAttendanceOwnership.Token,
+    initial: String,
+) {
+    var text by mutableStateOf(initial)
+    var saveFailed by mutableStateOf(false)
+
+    fun isCurrent(currentSessionId: String): Boolean = sessionId == currentSessionId && owner.isCurrent()
+}
 
 class RosterViewModel(app: Application) : AndroidViewModel(app) {
     private val pendingStore = PendingAttendanceStore(app)
@@ -86,16 +117,11 @@ class RosterViewModel(app: Application) : AndroidViewModel(app) {
 
     fun clearSnackbar() { _snackbarMessage.value = null }
 
-    // Optimistic local overrides: studentId → status
-    private val _localStatus = MutableStateFlow<Map<String, AttendanceStatus?>>(emptyMap())
-    val localStatus = _localStatus.asStateFlow()
+    private val _localMarks = MutableStateFlow<Map<String, RosterMark>>(emptyMap())
+    internal val localMarks = _localMarks.asStateFlow()
 
-    // Companion flag for absent; value is Bool? so null means unspecified.
-    private val _localAbsenceInformed = MutableStateFlow<Map<String, Boolean?>>(emptyMap())
-    val localAbsenceInformed = _localAbsenceInformed.asStateFlow()
-
-    private val _localMarkedAt = MutableStateFlow<Map<String, Date>>(emptyMap())
-    val localMarkedAt = _localMarkedAt.asStateFlow()
+    private val _pending = MutableStateFlow(PendingRoster())
+    internal val pending = _pending.asStateFlow()
 
     val isOnline: StateFlow<Boolean> = callbackFlow {
         val cm = app.getSystemService(ConnectivityManager::class.java)
@@ -113,95 +139,104 @@ class RosterViewModel(app: Application) : AndroidViewModel(app) {
         awaitClose { cm.unregisterNetworkCallback(cb) }
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), true)
 
+    private var sessionOwner: PendingAttendanceOwnership.Token? = null
     private var sessionId: String = ""
-    private var rosterRevision = 0
+    private var classId = ""
+    private var offlineObserver: Job? = null
+    private var loading: Job? = null
 
     private fun currentOwnerUserId(): String? =
         SupabaseClient.client.auth.currentUserOrNull()?.id
 
-    private fun pendingForCurrentUser(): List<PendingAttendanceRecord> {
-        val ownerUserId = currentOwnerUserId() ?: return emptyList()
-        return pendingStore.allPending(ownerUserId)
+    private fun pendingForSession(): PendingRoster {
+        val records = currentOwnerUserId()?.let(pendingStore::ownerToken)?.let(pendingStore::allPending)
+            ?: return PendingRoster(unavailable = true)
+        return PendingRoster.forSession(sessionId, records)
     }
 
     fun init(sessionId: String, classId: String) {
+        val sessionChanged = this.sessionId != sessionId
         this.sessionId = sessionId
-        currentOwnerUserId()?.let(pendingStore::activateOwner) ?: pendingStore.clear()
+        this.classId = classId
         loadRoster()
-        loadSessionNotes()
-        loadSessionState()
-        viewModelScope.launch {
-            _canManageSessions.value = runCatching {
-                AttendanceService.fetchMyClasses()
-                    .firstOrNull { it.id == classId }
-                    ?.canManageSessions == true
-            }.getOrDefault(false)
-        }
-        viewModelScope.launch {
-            isOnline.collect { connected ->
-                if (connected) syncPending()
+        if (sessionChanged) {
+            offlineObserver?.cancel()
+            offlineObserver = viewModelScope.launch {
+                launch {
+                    PendingAttendanceStore.revision.collect { _pending.value = pendingForSession() }
+                }
+                isOnline.collect { connected ->
+                    if (connected) syncPending()
+                }
             }
         }
     }
 
-    private fun loadSessionNotes() {
-        viewModelScope.launch {
-            runCatching { AttendanceService.fetchSessionNotes(sessionId) }
-                .onSuccess { _sessionNotes.value = it }
-                .onFailure { SafeLog.error("Roster", "loadSessionNotes failed", it) }
-        }
+    internal fun startSessionNotes(): SessionNotesDraft? {
+        val owner = sessionOwner ?: return null
+        if (!owner.isCurrent() || !_sessionEditable.value) return null
+        return SessionNotesDraft(sessionId, owner, _sessionNotes.value.orEmpty())
     }
 
-    private fun loadSessionState() {
-        viewModelScope.launch {
-            _sessionEditable.value = runCatching {
-                val session = AttendanceService.fetchSession(sessionId)
-                session != null && session.endedAt == null
-            }.getOrDefault(false)
-        }
-    }
-
-    fun saveSessionNotes(text: String, onDone: () -> Unit) {
-        if (!_sessionEditable.value) return
+    internal fun saveSessionNotes(draft: SessionNotesDraft, onDone: () -> Unit) {
+        if (!draft.isCurrent(sessionId) || !_sessionEditable.value || _isSavingNotes.value) return
         viewModelScope.launch {
             _isSavingNotes.value = true
-            val trimmed = text.trim().ifEmpty { null }
-            runCatching { AttendanceService.updateSessionNotes(sessionId, trimmed) }
-                .onSuccess {
-                    _sessionNotes.value = trimmed; onDone()
-                    Analytics.track(AnalyticsEventType.TAP, "save_note", buildJsonObject { put("screen", "roster") })
-                }
-                .onFailure { e ->
-                    SafeLog.error("Roster", "saveSessionNotes failed", e)
-                    _snackbarMessage.value = "Failed to save session notes: ${e.localizedMessage ?: e.javaClass.simpleName}"
-                }
-            _isSavingNotes.value = false
+            val trimmed = draft.text.trim().ifEmpty { null }
+            try {
+                AttendanceService.updateSessionNotes(sessionId, trimmed)
+                if (!draft.isCurrent(sessionId)) return@launch
+                _sessionNotes.value = trimmed
+                onDone()
+                Analytics.track(AnalyticsEventType.TAP, "save_note", buildJsonObject { put("screen", "roster") })
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                SafeLog.error("Roster", "saveSessionNotes failed", e)
+                draft.saveFailed = true
+            } finally {
+                _isSavingNotes.value = false
+            }
         }
     }
 
     fun loadRoster() {
-        if (_isSaving.value) return
-        val revision = rosterRevision
-        viewModelScope.launch {
-            val hadData = _roster.value.isNotEmpty()
-            if (!hadData) _isLoading.value = true
+        if (_isSaving.value || _isEndingClass.value || loading?.isActive == true) return
+        loading = viewModelScope.launch {
+            _isLoading.value = true
             _loadError.value = null
-            runCatching { AttendanceService.fetchRoster(sessionId) }
-                .onSuccess {
-                    if (revision != rosterRevision || _isSaving.value) return@onSuccess
-                    _roster.value = it
-                    _localStatus.value = emptyMap()
-                    _localAbsenceInformed.value = emptyMap()
-                    _localMarkedAt.value = emptyMap()
+            _sessionEditable.value = false
+            _canManageSessions.value = false
+            try {
+                val owner = checkNotNull(currentOwnerUserId())
+                val token = checkNotNull(pendingStore.ownerToken(owner))
+                val loadingNotes = !_isSavingNotes.value
+                coroutineScope {
+                    val rows = async { AttendanceService.fetchRoster(sessionId) }
+                    val metadata = async { checkNotNull(AttendanceService.fetchSession(sessionId)) }
+                    val permissions = checkNotNull(AttendanceService.fetchClass(classId))
+                    val session = metadata.await()
+                    check(session.classId == permissions.id)
+                    val entries = rows.await()
+                    token.ensureActive()
+                    sessionOwner = token
+                    _pending.value = pendingForSession()
+                    _roster.value = entries
+                    _localMarks.value = emptyMap()
+                    if (loadingNotes) _sessionNotes.value = session.notes
+                    _canManageSessions.value = permissions.canManageSessions
+                    _sessionEditable.value = permissions.canOperateTodaySession &&
+                        session.endedAt == null && session.sessionDate == KioskAttendanceDataSource.singaporeDateIso()
                 }
-                .onFailure { e ->
-                    SafeLog.error("Roster", "loadRoster failed", e)
-                    _loadError.value = e.localizedMessage ?: "Failed to load roster"
-                    if (_roster.value.isNotEmpty()) {
-                        _snackbarMessage.value = _loadError.value
-                    }
-                }
-            _isLoading.value = false
+            } catch (e: CancellationException) {
+                _loadError.value = "Register loading was interrupted."
+                throw e
+            } catch (e: Exception) {
+                SafeLog.error("Roster", "loadRoster failed", e)
+                _loadError.value = "Could not load the register, session details or class permissions."
+            } finally {
+                _isLoading.value = false
+            }
         }
     }
 
@@ -217,69 +252,67 @@ class RosterViewModel(app: Application) : AndroidViewModel(app) {
             return
         }
         val ownerUserId = currentOwnerUserId()
-        if (ownerUserId == null) {
+        val token = ownerUserId?.let(pendingStore::ownerToken)
+        if (ownerUserId == null || token == null) {
             _snackbarMessage.value = "Your session changed. Sign in again before marking attendance."
             return
         }
         _isSaving.value = true
-        rosterRevision += 1
         val flag = if (status == AttendanceStatus.absent) absenceInformed else null
-        // Optimistic update
-        _localStatus.value = _localStatus.value + (entry.studentId to status)
-        _localAbsenceInformed.value = if (status == AttendanceStatus.absent) {
-            _localAbsenceInformed.value + (entry.studentId to flag)
-        } else {
-            _localAbsenceInformed.value - entry.studentId
-        }
-        _localMarkedAt.value = if (status == null) {
-            _localMarkedAt.value - entry.studentId
-        } else {
-            _localMarkedAt.value + (entry.studentId to Date())
-        }
+        val mark = RosterMark(status, flag, status?.let { Instant.now().toString() })
+        _localMarks.value = _localMarks.value + (entry.studentId to mark)
 
         viewModelScope.launch {
-            if (isOnline.value) {
-                runCatching {
-                    // Snapshot IDs before suspending so newer queued corrections survive.
-                    val pendingMutationIds = pendingStore.allPending(ownerUserId)
-                        .filter { it.sessionId == sessionId && it.studentId == entry.studentId }
-                        .map { it.clientMutationId }.toSet()
-                    val markedAt = if (status == null) {
-                        AttendanceService.clearAttendance(sessionId, entry.studentId)
-                        null
-                    } else {
-                        AttendanceService.markAttendance(
-                            sessionId = sessionId,
-                            studentId = entry.studentId,
-                            status = status,
-                            absenceInformed = flag
-                        ).markedAt
-                    }
-                    if (currentOwnerUserId()?.equals(ownerUserId, ignoreCase = true) == true) {
-                        if (pendingMutationIds.isNotEmpty()) {
-                            pendingStore.markSynced(ownerUserId, pendingMutationIds)
+            try {
+                token.ensureActive()
+                if (isOnline.value) {
+                    runCatching {
+                        // Snapshot IDs before suspending so newer queued corrections survive.
+                        val pendingMutationIds = checkNotNull(pendingStore.allPending(token))
+                            .filter { it.sessionId == sessionId && it.studentId == entry.studentId }
+                            .map { it.clientMutationId }.toSet()
+                        token.ensureActive()
+                        val markedAt = if (status == null) {
+                            AttendanceService.clearAttendance(sessionId, entry.studentId)
+                            null
+                        } else {
+                            AttendanceService.markAttendance(
+                                sessionId = sessionId,
+                                studentId = entry.studentId,
+                                status = status,
+                                absenceInformed = flag
+                            ).markedAt
                         }
-                        _roster.value = _roster.value.map {
-                            if (it.studentId == entry.studentId) {
-                                it.copy(status = status, markedAt = markedAt, absenceInformed = flag)
-                            } else it
+                        token.ensureActive()
+                        if (currentOwnerUserId()?.equals(ownerUserId, ignoreCase = true) == true) {
+                            if (pendingMutationIds.isNotEmpty()) {
+                                pendingStore.markSynced(ownerUserId, pendingMutationIds)
+                            }
+                            _roster.value = _roster.value.map {
+                                if (it.studentId == entry.studentId) {
+                                    it.copy(status = status, markedAt = markedAt, absenceInformed = flag)
+                                } else it
+                            }
+                        }
+                    }.onFailure { error ->
+                        if (error is CancellationException) throw error
+                        token.ensureActive()
+                        if (shouldQueueAttendanceFailure(error)) {
+                            queuePending(ownerUserId, entry, status, flag, afterTransportFailure = true)
+                        } else {
+                            _localMarks.value = _localMarks.value - entry.studentId
+                            _snackbarMessage.value = "Could not save attendance. Refresh the register and try again."
                         }
                     }
-                }.onFailure { error ->
-                    if (shouldQueueAttendanceFailure(error)) {
-                        queuePending(ownerUserId, entry, status, flag)
-                    } else {
-                        _localStatus.value = _localStatus.value - entry.studentId
-                        _localAbsenceInformed.value = _localAbsenceInformed.value - entry.studentId
-                        _localMarkedAt.value = _localMarkedAt.value - entry.studentId
-                        _snackbarMessage.value = "Could not save attendance. Refresh the register and try again."
-                    }
+                } else {
+                    queuePending(ownerUserId, entry, status, flag)
                 }
-            } else {
-                queuePending(ownerUserId, entry, status, flag)
+            } catch (e: CancellationException) {
+                _localMarks.value = _localMarks.value - entry.studentId
+                throw e
+            } finally {
+                _isSaving.value = false
             }
-            rosterRevision += 1
-            _isSaving.value = false
         }
     }
 
@@ -287,7 +320,8 @@ class RosterViewModel(app: Application) : AndroidViewModel(app) {
         ownerUserId: String,
         entry: RosterEntry,
         status: AttendanceStatus?,
-        absenceInformed: Boolean? = null
+        absenceInformed: Boolean? = null,
+        afterTransportFailure: Boolean = false,
     ) {
         val stillCurrent = currentOwnerUserId()?.equals(ownerUserId, ignoreCase = true) == true
         val queued = stillCurrent && pendingStore.add(
@@ -298,22 +332,30 @@ class RosterViewModel(app: Application) : AndroidViewModel(app) {
             notes = null,
             absenceInformed = absenceInformed,
             observedMarkedAt = observedServerMarkedAt(entry.status, entry.markedAt),
+            afterTransportFailure = afterTransportFailure,
         )
         if (!queued) {
-            _localStatus.value = _localStatus.value - entry.studentId
-            _localAbsenceInformed.value = _localAbsenceInformed.value - entry.studentId
-            _localMarkedAt.value = _localMarkedAt.value - entry.studentId
-            _snackbarMessage.value = "Attendance was not queued because the signed-in account changed. Please retry."
+            _localMarks.value = _localMarks.value - entry.studentId
+            _snackbarMessage.value = if (stillCurrent) {
+                "Could not queue this change. Check the register before retrying."
+            } else {
+                "Attendance was not queued because the signed-in account changed. Please retry."
+            }
         }
     }
-
-    // PROD-03: students with no status yet (server, pending, or local override).
-    fun unmarkedEntries(): List<RosterEntry> = _roster.value.filter { effectiveStatus(it) == null }
 
     fun markAllUnmarkedAbsent() {
         if (!_sessionEditable.value) return
         viewModelScope.launch {
-            for (entry in unmarkedEntries()) {
+            val token = currentOwnerUserId()?.let(pendingStore::ownerToken) ?: return@launch
+            val pending = pendingForSession()
+            if (pending.unavailable) {
+                _snackbarMessage.value = QUEUE_UNAVAILABLE
+                return@launch
+            }
+            val attendance = RosterAttendance(pending, _localMarks.value)
+            for (entry in _roster.value.filter(attendance::isUnmarked)) {
+                token.ensureActive()
                 markAttendance(entry, AttendanceStatus.absent, absenceInformed = false)
                 isSaving.first { !it }
             }
@@ -324,38 +366,51 @@ class RosterViewModel(app: Application) : AndroidViewModel(app) {
         if (!_sessionEditable.value || _isSaving.value || _isEndingClass.value) return
         viewModelScope.launch {
             _isEndingClass.value = true
-            runCatching {
-                AttendanceService.endSession(sessionId)
-                _sessionEditable.value = false
-                kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main) { onComplete() }
-            }.onFailure { e ->
+            try {
+                when (AttendanceService.endSession(sessionId, sessionOwner, pendingStore)) {
+                    SessionEndResult.ENDED -> {
+                        _sessionEditable.value = false
+                        onComplete()
+                    }
+                    SessionEndResult.PENDING -> _pending.value = pendingForSession()
+                    SessionEndResult.UNAVAILABLE -> _snackbarMessage.value = QUEUE_UNAVAILABLE
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
                 SafeLog.error("Roster", "endClass failed", e)
-                _snackbarMessage.value = "Failed to end class: ${e.localizedMessage ?: e.javaClass.simpleName}"
+                _snackbarMessage.value = "Failed to end class. Check the register and retry."
+            } finally {
+                _isEndingClass.value = false
             }
-            _isEndingClass.value = false
         }
     }
 
     // Syncs ALL pending records (not just this session's) — pending marks made in a session
     // that is not opened online again would otherwise never sync.
     fun syncPending() {
-        if (_isSaving.value) return
         viewModelScope.launch {
-            val ownerUserId = currentOwnerUserId() ?: run {
-                pendingStore.clear()
+            val ownerUserId = currentOwnerUserId() ?: return@launch
+            val token = pendingStore.ownerToken(ownerUserId) ?: return@launch
+            // The initial online event must not invalidate the first roster if every replay fails.
+            loading?.join()
+            token.ensureActive()
+            if (_isSaving.value || _isEndingClass.value) return@launch
+            val pending = pendingStore.allPending(token)
+            if (pending == null) {
+                _pending.value = PendingRoster(unavailable = true)
                 return@launch
             }
-            val unsynced = pendingStore.allPending(ownerUserId)
-            if (unsynced.any { it.isQuarantined }) {
-                _snackbarMessage.value = "Attendance marks need reconciliation and remain on this device. Check the website register and use paper before signing out."
-            }
+            val unsynced = pending.filterNot { it.isQuarantined }
             if (unsynced.isEmpty()) return@launch
             _isSaving.value = true
-            rosterRevision += 1
             val startMs = System.currentTimeMillis()
-            runCatching {
-                syncOfflineAttendance(unsynced.filterNot { it.isQuarantined }, send = { batch ->
+            val acknowledged = mutableSetOf<String>()
+            try {
+                syncOfflineAttendance(unsynced, ownerToken = token, send = { batch ->
+                    token.ensureActive()
                     val result = AttendanceService.syncPending(batch)
+                    token.ensureActive()
                     Analytics.track(AnalyticsEventType.OPS, "sync_result", buildJsonObject {
                         put("synced", result.synced)
                         put("skipped", result.skipped)
@@ -364,74 +419,36 @@ class RosterViewModel(app: Application) : AndroidViewModel(app) {
                         put("pending_before", batch.size)
                         put("duration_ms", System.currentTimeMillis() - startMs)
                     })
-                    // RPC success is terminal for the batch (synced, skipped, blocked, or
-                    // skipped_conflict). Leaving those rows queued re-sends them forever.
-                    pendingStore.markSynced(ownerUserId, batch.map { it.clientMutationId }.toSet())
-                    for (r in batch.filter { it.sessionId == sessionId }) {
-                        _localStatus.value = _localStatus.value - r.studentId
-                        _localAbsenceInformed.value = _localAbsenceInformed.value - r.studentId
-                        _localMarkedAt.value = _localMarkedAt.value - r.studentId
-                    }
-                    runCatching { _roster.value = AttendanceService.fetchRoster(sessionId) }
-                        .onFailure { e ->
-                            SafeLog.error("Roster", "fetchRoster after sync failed", e)
-                            _loadError.value = e.localizedMessage ?: "Failed to load roster"
-                            if (_roster.value.isNotEmpty()) {
-                                _snackbarMessage.value = _loadError.value
-                            }
-                        }
-                    val dropped = result.blockedEndedSession + result.skippedConflict
-                    if (dropped > 0) {
+                    // All RPC outcomes are terminal, including conflicts and ended sessions.
+                    token.ensureActive()
+                    check(pendingStore.markSynced(ownerUserId, batch.map { it.clientMutationId }.toSet()))
+                    batch.filter { it.sessionId == sessionId }.mapTo(acknowledged) { it.studentId }
+                    if (result.blockedEndedSession + result.skippedConflict > 0) {
                         _snackbarMessage.value =
                             "Attendance marks were not saved. Check the website for the current register, and use paper if you still need to record them."
                     }
                 }, quarantine = { record ->
-                    pendingStore.quarantine(ownerUserId, record.clientMutationId)
-                    _snackbarMessage.value = "Attendance marks need reconciliation and remain on this device. Check the website register and use paper before signing out."
+                    check(pendingStore.quarantine(ownerUserId, record.clientMutationId))
                 })
-            }.onFailure { e ->
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                token.ensureActive()
                 SafeLog.error("Roster", "syncPending failed", e)
                 Analytics.track(AnalyticsEventType.OPS, "sync_failure", buildJsonObject {
                     put("message", e.javaClass.simpleName)
                     put("pending_count", unsynced.size)
                 })
-                _snackbarMessage.value = "Failed to sync attendance: ${e.localizedMessage ?: e.javaClass.simpleName}"
+                _snackbarMessage.value = "Failed to sync attendance. Retry when connected."
+            } finally {
+                _isSaving.value = false
+                if (acknowledged.isNotEmpty() && isActive && token.isCurrent()) {
+                    _localMarks.value = _localMarks.value - acknowledged
+                    loadRoster()
+                }
             }
-            rosterRevision += 1
-            _isSaving.value = false
         }
     }
-
-    fun effectiveStatus(entry: RosterEntry): AttendanceStatus? {
-        if (_localStatus.value.containsKey(entry.studentId)) {
-            return _localStatus.value[entry.studentId]
-        }
-        pendingForCurrentUser().firstOrNull {
-            it.studentId == entry.studentId && it.sessionId == sessionId
-        }?.let { return it.status }
-        return entry.status
-    }
-
-    /** Companion flag for `.absent`. */
-    fun effectiveAbsenceInformed(entry: RosterEntry): Boolean? {
-        if (effectiveStatus(entry) != AttendanceStatus.absent) return null
-        if (_localAbsenceInformed.value.containsKey(entry.studentId)) {
-            return _localAbsenceInformed.value[entry.studentId]
-        }
-        pendingForCurrentUser().firstOrNull {
-            it.studentId == entry.studentId && it.sessionId == sessionId
-        }?.let { return it.absenceInformed }
-        return entry.absenceInformed
-    }
-
-    fun isPending(entry: RosterEntry): Boolean =
-        pendingForCurrentUser().any { it.studentId == entry.studentId && it.sessionId == sessionId }
-
-    fun hasQuarantinedAttendance(): Boolean =
-        pendingForCurrentUser().any { it.isQuarantined }
-
-    fun hasPendingUnsynced(): Boolean =
-        pendingForCurrentUser().any { it.sessionId == sessionId }
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -455,8 +472,8 @@ fun RosterScreen(
     val isLoading by vm.isLoading.collectAsState()
     val isSaving by vm.isSaving.collectAsState()
     val isOnline by vm.isOnline.collectAsState()
-    val localStatus by vm.localStatus.collectAsState()
-    val localMarkedAt by vm.localMarkedAt.collectAsState()
+    val localMarks by vm.localMarks.collectAsState()
+    val pending by vm.pending.collectAsState()
     val loadError by vm.loadError.collectAsState()
     val snackbarMessage by vm.snackbarMessage.collectAsState()
 
@@ -464,7 +481,7 @@ fun RosterScreen(
     val sessionNotesEnabled = flags[FeatureFlags.SESSION_NOTES] == true
     val sessionNotes by vm.sessionNotes.collectAsState()
     val isSavingNotes by vm.isSavingNotes.collectAsState()
-    var showSessionNotes by remember { mutableStateOf(false) }
+    var notesDraft by remember(sessionId, vm) { mutableStateOf<SessionNotesDraft?>(null) }
 
     val snackbarHostState = remember { SnackbarHostState() }
     LaunchedEffect(snackbarMessage) {
@@ -476,23 +493,23 @@ fun RosterScreen(
 
     var selectedStudent by remember { mutableStateOf<RosterEntry?>(null) }
     var showEndConfirm by remember { mutableStateOf(false) }
-    var showMarkAbsentConfirm by remember { mutableStateOf(false) }  // PROD-03
+    var showMarkAbsentConfirm by remember { mutableStateOf(false) }
 
     val isEndingClass by vm.isEndingClass.collectAsState()
     val sessionEditable by vm.sessionEditable.collectAsState()
     val canManageSessions by vm.canManageSessions.collectAsState()
 
-    val prettyFmt = SimpleDateFormat("MMM d, yyyy", Locale.US)
-    val isoFmt = SimpleDateFormat("yyyy-MM-dd", Locale.US)
-    val timeFmt = SimpleDateFormat("h:mm a", Locale.US)
-    val canEdit = sessionEditable && sessionDate == todayStr
-
-    fun formatDate(iso: String): String = runCatching {
-        prettyFmt.format(requireNotNull(isoFmt.parse(iso)))
-    }.getOrDefault(iso)
-
-    // PROD-03: count students still without a status (reads roster + local overrides).
-    val unmarkedCount = roster.count { vm.effectiveStatus(it) == null }
+    val displayDate = remember(sessionDate) { sessionDateLabel(sessionDate) }
+    val zone = ZoneId.systemDefault()
+    val loaded = !isLoading && loadError == null
+    val controls = rosterControls(
+        loaded = loaded,
+        editable = sessionEditable && sessionDate == todayStr,
+        busy = isSaving || isEndingClass || pending.unavailable,
+    )
+    val canEdit = loaded && controls != RosterControls.READ_ONLY && !pending.unavailable
+    val attendance = remember(pending, localMarks) { RosterAttendance(pending, localMarks) }
+    val unmarkedCount = remember(roster, attendance) { roster.count(attendance::isUnmarked) }
 
     if (canEdit && showMarkAbsentConfirm) {
         AlertDialog(
@@ -519,7 +536,7 @@ fun RosterScreen(
             title = { Text("End Class") },
             text = { Text("Students can no longer be marked after the class ends. The roster remains available for review.") },
             confirmButton = {
-                TextButton(onClick = {
+                TextButton(enabled = pending.canEndSession && !isSaving && !isEndingClass, onClick = {
                     showEndConfirm = false
                     vm.endClass(onBack)
                 }) {
@@ -536,7 +553,7 @@ fun RosterScreen(
         snackbarHost = { SnackbarHost(snackbarHostState) },
         topBar = {
             TopAppBar(
-                title = { Text("${formatDate(sessionDate)} · $className") },
+                title = { Text("$displayDate · $className") },
                 navigationIcon = {
                     IconButton(onClick = onBack) {
                         Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
@@ -544,7 +561,7 @@ fun RosterScreen(
                 },
                 actions = {
                     if (canEdit && sessionNotesEnabled) {
-                        IconButton(onClick = { showSessionNotes = true }) {
+                        IconButton(onClick = { notesDraft = vm.startSessionNotes() }) {
                             Icon(Icons.Default.Edit, contentDescription = "Session notes")
                         }
                     }
@@ -556,8 +573,8 @@ fun RosterScreen(
                             modifier = Modifier.padding(end = 8.dp)
                         )
                     }
-                    if (isOnline && vm.hasPendingUnsynced()) {
-                        IconButton(onClick = { vm.syncPending() }, enabled = !isSaving) {
+                    if (isOnline && pending.hasSyncableAttendance) {
+                        IconButton(onClick = { vm.syncPending() }, enabled = !isSaving && !isLoading && !isEndingClass) {
                             Icon(Icons.Default.Refresh, contentDescription = "Sync")
                         }
                     }
@@ -567,7 +584,7 @@ fun RosterScreen(
                         }
                     }
                     if (!canEdit) {
-                        Text("Read-only", color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        if (controls == RosterControls.READ_ONLY) Text("Read-only", color = MaterialTheme.colorScheme.onSurfaceVariant)
                     } else if (isEndingClass) {
                         CircularProgressIndicator(
                             modifier = Modifier.size(24.dp).padding(end = 8.dp),
@@ -576,63 +593,69 @@ fun RosterScreen(
                     } else {
                         TextButton(
                             onClick = { showEndConfirm = true },
-                            enabled = !isEndingClass && !isSaving
+                            enabled = pending.canEndSession && !isEndingClass && !isSaving,
+                            colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.error),
                         ) {
-                            Text("End Class", color = MaterialTheme.colorScheme.error)
+                            Text("End Class")
                         }
                     }
                 }
             )
         }
     ) { padding ->
-        when {
-            isLoading && roster.isEmpty() -> Box(Modifier.fillMaxSize().padding(padding), contentAlignment = Alignment.Center) {
-                CircularProgressIndicator()
-            }
-            loadError != null && roster.isEmpty() -> Box(Modifier.fillMaxSize().padding(padding), contentAlignment = Alignment.Center) {
-                Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.padding(16.dp)) {
-                    Text(loadError!!, color = MaterialTheme.colorScheme.error)
-                    Spacer(Modifier.height(8.dp))
-                    Button(onClick = { vm.loadRoster() }) { Text("Retry") }
+        LazyColumn(modifier = Modifier.fillMaxSize().padding(padding)) {
+            if (pending.unavailable) {
+                item {
+                    Text(QUEUE_UNAVAILABLE, color = MaterialTheme.colorScheme.error, modifier = Modifier.padding(16.dp))
                 }
-            }
-            roster.isEmpty() -> Box(Modifier.fillMaxSize().padding(padding), contentAlignment = Alignment.Center) {
-                Text("No students enrolled.", color = MaterialTheme.colorScheme.onSurfaceVariant)
-            }
-            else -> LazyColumn(modifier = Modifier.fillMaxSize().padding(padding)) {
-                if (vm.hasQuarantinedAttendance()) {
-                    item {
-                        Text(
-                            "Some attendance needs reconciliation. Marks remain on this device; check the website register before signing out.",
-                            color = MaterialTheme.colorScheme.error,
-                            modifier = Modifier.padding(16.dp),
-                        )
-                    }
-                }
-                items(roster, key = { it.studentId }) { entry ->
-                    val status = vm.effectiveStatus(entry)
-                    val pending = vm.isPending(entry)
-                    val markedAt = if (localStatus.containsKey(entry.studentId) && status == null) {
-                        null
-                    } else {
-                        localMarkedAt[entry.studentId]
-                            ?: entry.markedAt?.let { runCatching { Date(Instant.parse(it).toEpochMilli()) }.getOrNull() }
-                    }
-
-                    RosterRow(
-                        entry = entry,
-                        effectiveStatus = status,
-                        absenceInformed = vm.effectiveAbsenceInformed(entry),
-                        isPending = pending,
-                        enabled = canEdit && !isSaving && !isEndingClass,
-                        markedAt = markedAt,
-                        timeFmt = timeFmt,
-                        onStatusClick = { newStatus -> vm.markAttendance(entry, newStatus) },
-                        profileEnabled = canManageSessions,
-                        onTap = { selectedStudent = entry }
+            } else if (canEdit && !pending.canEndSession && pending.hasSyncableAttendance) {
+                item {
+                    Text(
+                        "Reconnect and tap Sync before ending class.",
+                        modifier = Modifier.padding(16.dp),
                     )
-                    HorizontalDivider()
                 }
+            }
+            if (pending.hasQuarantinedAttendance) {
+                item {
+                    Text(
+                        "Some marks on this device could not sync. Check the website register and correct those marks before ending that class or signing out.",
+                        color = MaterialTheme.colorScheme.error,
+                        modifier = Modifier.padding(16.dp),
+                    )
+                }
+            }
+            if (isLoading) {
+                item { LinearProgressIndicator(Modifier.fillMaxWidth()) }
+            } else if (loadError != null) {
+                item {
+                    Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.fillMaxWidth().padding(16.dp)) {
+                        Text(loadError!!, color = MaterialTheme.colorScheme.error)
+                        Spacer(Modifier.height(8.dp))
+                        Button(onClick = { vm.loadRoster() }, enabled = !isSaving) { Text("Retry") }
+                    }
+                }
+            } else if (roster.isEmpty()) {
+                item {
+                    Text("No students enrolled.", modifier = Modifier.padding(16.dp), color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+            }
+            items(roster, key = { it.studentId }) { entry ->
+                val mark = attendance.mark(entry)
+                val markedAt = remember(mark.markedAt, zone) {
+                    attendanceTimeLabel(mark.markedAt, zone)
+                }
+                RosterRow(
+                    entry = entry,
+                    mark = mark,
+                    controls = controls,
+                    isPending = entry.studentId in pending.byStudent,
+                    markedAt = markedAt,
+                    onStatusClick = { newStatus -> vm.markAttendance(entry, newStatus) },
+                    profileEnabled = canManageSessions,
+                    onTap = { selectedStudent = entry }
+                )
+                HorizontalDivider()
             }
         }
     }
@@ -646,34 +669,45 @@ fun RosterScreen(
         )
     }
 
-    if (canEdit && sessionNotesEnabled && showSessionNotes) {
+    val draft = notesDraft
+    if (canEdit && sessionNotesEnabled && draft != null && draft.isCurrent(sessionId)) {
         SessionNotesDialog(
+            draft = draft,
             initial = sessionNotes ?: "",
             isSaving = isSavingNotes,
-            onDismiss = { showSessionNotes = false },
-            onSave = { text -> vm.saveSessionNotes(text) { showSessionNotes = false } }
+            onDismiss = { notesDraft = null },
+            onSave = { vm.saveSessionNotes(draft) { notesDraft = null } }
         )
     }
 }
 
 @Composable
 private fun SessionNotesDialog(
+    draft: SessionNotesDraft,
     initial: String,
     isSaving: Boolean,
     onDismiss: () -> Unit,
-    onSave: (String) -> Unit
+    onSave: () -> Unit
 ) {
-    var text by remember { mutableStateOf(initial) }
+    val text = draft.text
+    val saveFailed = draft.saveFailed
 
     AlertDialog(
-        onDismissRequest = { if (!isSaving) onDismiss() },
+        onDismissRequest = { if (!isSaving && text == initial) onDismiss() },
         title = { Text("Session Notes") },
         text = {
             OutlinedTextField(
                 value = text,
-                onValueChange = { text = it },
+                onValueChange = { draft.text = it; draft.saveFailed = false },
                 modifier = Modifier.fillMaxWidth().heightIn(min = 120.dp),
                 enabled = !isSaving,
+                isError = saveFailed,
+                supportingText = {
+                    Text(
+                        if (saveFailed) "Couldn’t save notes. Check your connection and try again."
+                        else "Leave out NRIC and FIN numbers and other sensitive identifiers."
+                    )
+                },
                 placeholder = { Text("Notes for this session") }
             )
         },
@@ -681,8 +715,8 @@ private fun SessionNotesDialog(
             if (isSaving) {
                 CircularProgressIndicator(modifier = Modifier.size(24.dp), strokeWidth = 2.dp)
             } else {
-                TextButton(onClick = { onSave(text) }, enabled = text != initial) {
-                    Text("Save")
+                TextButton(onClick = onSave, enabled = text != initial) {
+                    Text(if (saveFailed) "Retry" else "Save")
                 }
             }
         },
@@ -695,16 +729,16 @@ private fun SessionNotesDialog(
 @Composable
 private fun RosterRow(
     entry: RosterEntry,
-    effectiveStatus: AttendanceStatus?,
-    absenceInformed: Boolean?,
+    mark: RosterMark,
+    controls: RosterControls,
     isPending: Boolean,
-    enabled: Boolean,
-    markedAt: Date?,
-    timeFmt: SimpleDateFormat,
+    markedAt: String?,
     onStatusClick: (AttendanceStatus?) -> Unit,
     profileEnabled: Boolean,
     onTap: () -> Unit
 ) {
+    val readOnly = controls == RosterControls.READ_ONLY
+    val enabled = controls == RosterControls.EDITABLE
     Row(
         modifier = Modifier
             .fillMaxWidth()
@@ -718,7 +752,7 @@ private fun RosterRow(
         ) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text(entry.fullName, style = MaterialTheme.typography.titleMedium)
-                if (isPending) {
+                if (isPending && !readOnly) {
                     Spacer(Modifier.width(6.dp))
                     Surface(
                         shape = MaterialTheme.shapes.extraSmall,
@@ -727,25 +761,28 @@ private fun RosterRow(
                     ) {}
                 }
             }
-            if (effectiveStatus == AttendanceStatus.absent && absenceInformed != null) {
+            if (readOnly) {
+                Text(mark.readOnlyText(isPending), style = MaterialTheme.typography.bodyMedium)
+            } else if (mark.status == AttendanceStatus.absent && mark.absenceInformed != null) {
                 Text(
-                    text = AttendanceStatusLabel.rosterText(effectiveStatus, absenceInformed),
+                    text = AttendanceStatusLabel.rosterText(mark.status, mark.absenceInformed),
                     style = MaterialTheme.typography.bodySmall,
                     color = statusColor(AttendanceStatus.absent)
                 )
             }
             if (markedAt != null) {
                 Text(
-                    text = "Marked ${timeFmt.format(markedAt)}",
+                    text = "Marked $markedAt",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
             }
         }
 
+        if (readOnly) return@Row
         Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
             AttendanceStatus.entries.forEach { status ->
-                val isSelected = effectiveStatus == status
+                val isSelected = mark.status == status
                 val color = statusColor(status)
                 OutlinedButton(
                     onClick = { onStatusClick(status) },
@@ -765,7 +802,7 @@ private fun RosterRow(
             }
             OutlinedButton(
                 onClick = { onStatusClick(null) },
-                enabled = enabled && effectiveStatus != null,
+                enabled = enabled && mark.status != null,
                 modifier = Modifier.size(44.dp, 36.dp),
                 contentPadding = PaddingValues(0.dp),
             ) {

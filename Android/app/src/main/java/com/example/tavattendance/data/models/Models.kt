@@ -2,6 +2,7 @@ package com.example.tavattendance.data.models
 
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
+import kotlinx.serialization.json.JsonPrimitive
 import java.time.LocalDate
 import java.time.ZoneId
 
@@ -23,8 +24,6 @@ data class TAVClass(
     @SerialName("schedule_time") val scheduleTime: String? = null,
     @SerialName("duration_minutes") val durationMinutes: Int = 60,
     @SerialName("is_active") val isActive: Boolean = true,
-    // RFC 5545 RRULE, e.g. "FREQ=WEEKLY;BYDAY=MO,TH" — used for day-aware kiosk filtering.
-    @SerialName("recurrence_rule") val recurrenceRule: String? = null,
     // Migration 015: the internal Study Space (drop-in) class. Default false for
     // decode safety against prod schema drift.
     @SerialName("is_study_space") val isStudySpace: Boolean = false,
@@ -41,8 +40,7 @@ data class Student(
     val school: String? = null,
     @SerialName("year_of_study") val yearOfStudy: String? = null,
     @SerialName("is_active") val isActive: Boolean = true,
-    // PROD-04: storage path to the student's photo; shown only when the
-    // student_photos feature flag is on.
+    // avatar_url holds a private storage path.
     @SerialName("avatar_url") val avatarUrl: String? = null
 ) {
     val isPrimaryLevel: Boolean? get() = classifyPrimaryLevel(yearOfStudy)
@@ -166,7 +164,7 @@ data class RosterEntry(
     // Returned by get_session_roster; kept for decode safety (no UI yet).
     @SerialName("late_reason") val lateReason: String? = null,
     @SerialName("absence_informed") val absenceInformed: Boolean? = null,
-    @SerialName("avatar_url") val avatarUrl: String? = null  // PROD-04
+    @SerialName("avatar_url") val avatarUrl: String? = null
 )
 
 @Serializable
@@ -202,12 +200,67 @@ data class TutorAssignment(
     @SerialName("tutor_id") val tutorId: String
 )
 
-// Kiosk models (not stored in DB, built client-side)
+// Unlike RosterEntry, a kiosk snapshot must distinguish a missing status from an explicit null.
+@Serializable
+internal class PreparedKioskRoster(
+    @SerialName("session_date") val sessionDate: String,
+    val sessions: List<Session>,
+) {
+    @Serializable
+    class Session(
+        val id: String,
+        @SerialName("schedule_time") val scheduleTime: String?,
+        @SerialName("started_at") val startedAt: String?,
+        @SerialName("ended_at") val endedAt: String?,
+        val roster: List<Row>,
+    )
+
+    @Serializable
+    class Row(
+        @SerialName("student_id") val studentId: String,
+        @SerialName("full_name") val fullName: String,
+        val status: AttendanceStatus?,
+        @SerialName("marked_at") val markedAt: String?,
+        // Kotlin's Boolean decoder also accepts quoted values.
+        @SerialName("absence_informed") val absenceInformed: JsonPrimitive?,
+        @SerialName("avatar_url") val avatarUrl: String?,
+        @SerialName("late_reason") val lateReason: String?,
+        @SerialName("dismissed_at") val dismissedAt: String?,
+    )
+}
+
+@Serializable
+internal class KioskAttendanceResult(
+    @SerialName("session_id") val sessionId: String,
+    val status: AttendanceStatus?,
+    @SerialName("marked_at") val markedAt: String?,
+    @SerialName("absence_informed") val absenceInformed: JsonPrimitive?,
+    @SerialName("late_reason") val lateReason: String?,
+)
+
+enum class KioskAction(val rpcValue: String, val absenceInformed: Boolean? = null) {
+    SignIn("sign_in"),
+    MarkPresent("present"),
+    MarkLate("late"),
+    MarkAbsentInformed("absent", true),
+    MarkAbsentNoNotice("absent", false),
+    Clear("clear");
+
+    internal fun accepts(status: AttendanceStatus?): Boolean = when (this) {
+        SignIn -> status == AttendanceStatus.present || status == AttendanceStatus.late
+        Clear -> status == null
+        else -> status?.name == rpcValue
+    }
+}
 
 data class KioskSession(
     val id: String,
     val scheduleTime: String?,
-    val startedAt: String?
+    val startedAt: String?,
+    val status: AttendanceStatus? = null,
+    // Preserve the exact server timestamp for the next conditional write.
+    val observedMarkedAt: String? = null,
+    val endedAt: String? = null,
 )
 
 data class KioskEntry(
@@ -218,9 +271,10 @@ data class KioskEntry(
     var markedAt: String? = null,
     /** Companion to absent; nil/null = unspecified / legacy. */
     var absenceInformed: Boolean? = null,
-    var avatarUrl: String? = null  // PROD-04
+    var avatarUrl: String? = null
 ) {
     val isAttending: Boolean get() = status == AttendanceStatus.present || status == AttendanceStatus.late
+    val isClosed: Boolean get() = sessions.any { it.endedAt != null }
 }
 
 @Serializable

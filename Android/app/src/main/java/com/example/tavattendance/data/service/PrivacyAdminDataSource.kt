@@ -38,6 +38,7 @@ internal object PrivacyAdminDataSource {
                 eq("doc_type", "data_protection_notice")
                 eq("is_current", true)
             }
+            order("published_at", Order.DESCENDING)
             limit(1)
         }.decodeList<PolicyDocument>().firstOrNull()
 

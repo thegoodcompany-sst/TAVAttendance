@@ -19,8 +19,6 @@ import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.example.tavattendance.core.TrackScreen
-import com.example.tavattendance.core.asUserMessage
-import com.example.tavattendance.core.rememberSnackbarError
 import com.example.tavattendance.core.SupabaseClient
 import com.example.tavattendance.data.models.AttendanceHistoryRecord
 import com.example.tavattendance.data.models.AttendanceStatus
@@ -51,7 +49,8 @@ fun StudentProfileSheet(
     vm: StudentProfileViewModel = viewModel()
 ) {
     TrackScreen("student_profile")
-    LaunchedEffect(studentId, isParentMode, canManageStaffResults) {
+    val ownerId = SupabaseClient.client.auth.currentUserOrNull()?.id
+    LaunchedEffect(ownerId, studentId, isParentMode, canManageStaffResults) {
         vm.loadAll(studentId, isParentMode, canManageStaffResults)
     }
 
@@ -65,14 +64,11 @@ fun StudentProfileSheet(
     val loadedHistoryError by vm.historyError.collectAsState()
     val loadedSlipsError by vm.slipsError.collectAsState()
     val loadedMessagesError by vm.messagesError.collectAsState()
-    val loadedSnackbarMessage by vm.snackbarMessage.collectAsState()
-    val loadedIsSubmittingResult by vm.isSubmittingResult.collectAsState()
-    val loadedIsSendingMessage by vm.isSendingMessage.collectAsState()
-
-    val stateIsCurrent = activeProfileKey == profileStateKey(
+    val stateIsCurrent = ownerId != null && activeProfileKey == profileStateKey(
         studentId,
         isParentMode,
-        canManageStaffResults
+        canManageStaffResults,
+        ownerId
     )
     val history = if (stateIsCurrent) loadedHistory else emptyList()
     val slips = if (stateIsCurrent) loadedSlips else emptyList()
@@ -83,13 +79,8 @@ fun StudentProfileSheet(
     val historyError = loadedHistoryError.takeIf { stateIsCurrent }
     val slipsError = loadedSlipsError.takeIf { stateIsCurrent }
     val messagesError = loadedMessagesError.takeIf { stateIsCurrent }
-    val snackbarMessage = loadedSnackbarMessage.takeIf { stateIsCurrent }
-    val isSubmittingResult = stateIsCurrent && loadedIsSubmittingResult
-    val isSendingMessage = stateIsCurrent && loadedIsSendingMessage
-
-    val snackbarHost = rememberSnackbarError(snackbarMessage) { vm.clearSnackbar() }
-    var selectedTab by remember(studentId) { mutableStateOf(ParentProfileTab.Attendance) }
-    var showAddResult by remember(studentId) { mutableStateOf(false) }
+    var selectedTab by remember(ownerId, studentId) { mutableStateOf(ParentProfileTab.Attendance) }
+    var showAddResult by remember(ownerId, studentId) { mutableStateOf(false) }
 
     val presentCount = history.count { it.status == AttendanceStatus.present }
     val lateCount = history.count { it.status == AttendanceStatus.late }
@@ -105,9 +96,11 @@ fun StudentProfileSheet(
         prettyFmt.format(requireNotNull(isoFmt.parse(iso)))
     }.getOrDefault(iso)
 
-    ModalBottomSheet(onDismissRequest = onDismiss) {
+    val sheetState = rememberModalBottomSheetState(confirmValueChange = {
+        it != SheetValue.Hidden || (!vm.messageDraft.send.busy && !vm.resultDraft.save.busy)
+    })
+    ModalBottomSheet(onDismissRequest = onDismiss, sheetState = sheetState) {
         Scaffold(
-            snackbarHost = { SnackbarHost(snackbarHost) },
             containerColor = Color.Transparent
         ) { padding ->
             Column(
@@ -169,16 +162,15 @@ fun StudentProfileSheet(
                             isParentMode = true
                         )
                     }
-                    selectedTab == ParentProfileTab.Messages -> {
+                    stateIsCurrent && selectedTab == ParentProfileTab.Messages -> {
                         MessagesTabContent(
                             messages = messages,
                             isLoading = messagesLoading,
                             error = messagesError,
-                            isSending = isSendingMessage,
+                            draft = vm.messageDraft,
                             onRetry = { vm.loadMessages(studentId) },
-                            onSend = { subject, body, clear ->
-                                vm.sendMessage(studentId, subject, body) { clear() }
-                            }
+                            onDiscard = vm::discardMessage,
+                            onSend = { vm.sendMessage(studentId) }
                         )
                     }
                 }
@@ -187,10 +179,18 @@ fun StudentProfileSheet(
         }
     }
 
-    if (showAddResult && (isParentMode || canManageStaffResults)) {
+    if (stateIsCurrent && showAddResult && (isParentMode || canManageStaffResults)) {
         AddResultDialog(
-            isSubmitting = isSubmittingResult,
-            onDismiss = { showAddResult = false },
+            draft = vm.resultDraft,
+            onDismiss = {
+                vm.discardResult()
+                showAddResult = false
+            },
+            onCheck = {
+                showAddResult = false
+                if (isParentMode) selectedTab = ParentProfileTab.Results
+                vm.loadSlips(studentId, isParentMode)
+            },
             onSubmit = { name, date, subject, score, maxScore ->
                 vm.submitResult(studentId, name, date, subject, score, maxScore, isParentMode) {
                     showAddResult = false

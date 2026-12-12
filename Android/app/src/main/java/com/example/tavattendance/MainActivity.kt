@@ -4,11 +4,8 @@ import android.os.Bundle
 import android.view.WindowManager
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
-import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.MaterialTheme
@@ -17,9 +14,13 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.unit.dp
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.style.TextAlign
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.fragment.app.FragmentActivity
+import com.example.tavattendance.auth.AccountAccessLayout
 import com.example.tavattendance.auth.AuthViewModel
 import com.example.tavattendance.auth.BiometricGate
 import com.example.tavattendance.auth.LoginScreen
@@ -62,18 +63,14 @@ class MainActivity : FragmentActivity() {
                     !isAuthenticated -> LoginScreen(authViewModel = authViewModel)
                     // Profile fetch failed: do NOT fall through to the tutor UI (an admin whose
                     // profile fetch failed would silently lose admin capabilities).
-                    profile == null && profileError != null -> Box(
-                        modifier = Modifier.fillMaxSize(),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Column(
-                            horizontalAlignment = Alignment.CenterHorizontally,
-                            verticalArrangement = Arrangement.spacedBy(8.dp),
-                            modifier = Modifier.padding(16.dp)
-                        ) {
-                            Text(profileError ?: "Failed to load profile", color = MaterialTheme.colorScheme.error)
-                            Button(onClick = { authViewModel.retryFetchProfile() }) { Text("Retry") }
-                        }
+                    profile == null && profileError != null -> AccountAccessLayout {
+                        Text(
+                            profileError ?: "Failed to load profile",
+                            color = MaterialTheme.colorScheme.error,
+                            textAlign = TextAlign.Center,
+                            modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite }
+                        )
+                        Button(onClick = { authViewModel.retryFetchProfile() }) { Text("Retry") }
                     }
                     profile == null -> Box(
                         modifier = Modifier.fillMaxSize(),

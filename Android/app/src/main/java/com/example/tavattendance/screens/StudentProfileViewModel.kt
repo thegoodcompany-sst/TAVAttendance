@@ -18,10 +18,7 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import androidx.lifecycle.viewmodel.compose.viewModel
-import com.example.tavattendance.core.PdpaText
 import com.example.tavattendance.core.TrackScreen
-import com.example.tavattendance.core.asUserMessage
-import com.example.tavattendance.core.rememberSnackbarError
 import com.example.tavattendance.core.SupabaseClient
 import com.example.tavattendance.data.models.AttendanceHistoryRecord
 import com.example.tavattendance.data.models.AttendanceStatus
@@ -46,8 +43,9 @@ internal enum class ParentProfileTab { Attendance, Results, Messages }
 internal fun profileStateKey(
     studentId: String,
     parentMode: Boolean,
-    canManageStaffResults: Boolean
-): String = "$studentId|$parentMode|$canManageStaffResults"
+    canManageStaffResults: Boolean,
+    ownerId: String? = null
+): String = "$ownerId|$studentId|$parentMode|$canManageStaffResults"
 
 /** Parent mode shows Attendance / Results / Messages; staff see attendance only (plus optional staff results). */
 internal fun availableStudentProfileTabs(parentMode: Boolean): List<ParentProfileTab> =
@@ -91,15 +89,20 @@ class StudentProfileViewModel(app: Application) : AndroidViewModel(app) {
     private val _messagesError = MutableStateFlow<String?>(null)
     val messagesError = _messagesError.asStateFlow()
 
-    private val _snackbarMessage = MutableStateFlow<String?>(null)
-    val snackbarMessage = _snackbarMessage.asStateFlow()
+    internal var resultDraft by mutableStateOf(ResultDraft())
+        private set
+    internal var messageDraft by mutableStateOf(MessageDraft())
+        private set
 
-    private val _isSubmittingResult = MutableStateFlow(false)
-    val isSubmittingResult = _isSubmittingResult.asStateFlow()
+    fun discardMessage() {
+        if (!messageDraft.send.busy) messageDraft = MessageDraft()
+    }
 
-    private val _isSendingMessage = MutableStateFlow(false)
-    val isSendingMessage = _isSendingMessage.asStateFlow()
+    fun discardResult() {
+        if (!resultDraft.save.busy) resultDraft = ResultDraft()
+    }
 
+    private var activeOwnerId: String? = null
     private var activeStudentId: String? = null
     private var activeParentMode = false
     private var studentGeneration = 0L
@@ -110,14 +113,13 @@ class StudentProfileViewModel(app: Application) : AndroidViewModel(app) {
     private var slipsJob: Job? = null
     private var messagesJob: Job? = null
 
-    fun clearSnackbar() { _snackbarMessage.value = null }
-
     private fun activateProfile(
         studentId: String,
         parentMode: Boolean,
         canManageStaffResults: Boolean
     ) {
-        val key = profileStateKey(studentId, parentMode, canManageStaffResults)
+        val ownerId = SupabaseClient.client.auth.currentUserOrNull()?.id
+        val key = profileStateKey(studentId, parentMode, canManageStaffResults, ownerId)
         if (_activeProfileKey.value == key) return
 
         studentGeneration += 1
@@ -137,13 +139,13 @@ class StudentProfileViewModel(app: Application) : AndroidViewModel(app) {
         _historyError.value = null
         _slipsError.value = null
         _messagesError.value = null
-        _snackbarMessage.value = null
+        resultDraft = ResultDraft()
+        messageDraft = MessageDraft()
         _historyLoading.value = true
         _slipsLoading.value = false
         _messagesLoading.value = false
-        _isSubmittingResult.value = false
-        _isSendingMessage.value = false
 
+        activeOwnerId = ownerId
         activeStudentId = studentId
         activeParentMode = parentMode
         _activeProfileKey.value = key
@@ -151,16 +153,15 @@ class StudentProfileViewModel(app: Application) : AndroidViewModel(app) {
 
     private fun currentGeneration(studentId: String, parentMode: Boolean): Long? =
         studentGeneration.takeIf {
-            activeStudentId == studentId && activeParentMode == parentMode
+            activeStudentId == studentId && activeParentMode == parentMode &&
+                activeOwnerId != null && activeOwnerId == SupabaseClient.client.auth.currentUserOrNull()?.id
         }
 
     private fun isCurrent(
         studentId: String,
         parentMode: Boolean,
         generation: Long
-    ): Boolean = generation == studentGeneration
-        && activeStudentId == studentId
-        && activeParentMode == parentMode
+    ): Boolean = generation == currentGeneration(studentId, parentMode)
 
     fun loadHistory(studentId: String, parentMode: Boolean) {
         val generation = currentGeneration(studentId, parentMode) ?: return
@@ -188,7 +189,7 @@ class StudentProfileViewModel(app: Application) : AndroidViewModel(app) {
                 throw error
             } catch (error: Throwable) {
                 if (isCurrent(studentId, parentMode, generation) && request == historyRequest) {
-                    _historyError.value = error.asUserMessage("Couldn't load attendance")
+                    _historyError.value = "Couldn’t load attendance. Check your connection and tap Retry."
                 }
             } finally {
                 if (isCurrent(studentId, parentMode, generation) && request == historyRequest) {
@@ -200,6 +201,7 @@ class StudentProfileViewModel(app: Application) : AndroidViewModel(app) {
 
     fun loadSlips(studentId: String, parentMode: Boolean) {
         val generation = currentGeneration(studentId, parentMode) ?: return
+        val pendingCheck = resultDraft.save.takeIf { it.needsRefresh }
         val request = ++slipsRequest
         slipsJob?.cancel()
         _slips.value = emptyList()
@@ -214,12 +216,13 @@ class StudentProfileViewModel(app: Application) : AndroidViewModel(app) {
                 }
                 if (isCurrent(studentId, parentMode, generation) && request == slipsRequest) {
                     _slips.value = loaded
+                    pendingCheck?.refreshed()
                 }
             } catch (error: CancellationException) {
                 throw error
             } catch (error: Throwable) {
                 if (isCurrent(studentId, parentMode, generation) && request == slipsRequest) {
-                    _slipsError.value = error.asUserMessage("Couldn't load result slips")
+                    _slipsError.value = "Couldn’t load result slips. Check your connection and tap Retry."
                 }
             } finally {
                 if (isCurrent(studentId, parentMode, generation) && request == slipsRequest) {
@@ -231,6 +234,7 @@ class StudentProfileViewModel(app: Application) : AndroidViewModel(app) {
 
     fun loadMessages(studentId: String) {
         val generation = currentGeneration(studentId, parentMode = true) ?: return
+        val pendingCheck = messageDraft.send.takeIf { it.needsRefresh }
         val request = ++messagesRequest
         messagesJob?.cancel()
         _messages.value = emptyList()
@@ -241,12 +245,13 @@ class StudentProfileViewModel(app: Application) : AndroidViewModel(app) {
                 val loaded = AttendanceService.fetchMessages(studentId)
                 if (isCurrent(studentId, parentMode = true, generation) && request == messagesRequest) {
                     _messages.value = loaded
+                    pendingCheck?.refreshed()
                 }
             } catch (error: CancellationException) {
                 throw error
             } catch (error: Throwable) {
                 if (isCurrent(studentId, parentMode = true, generation) && request == messagesRequest) {
-                    _messagesError.value = error.asUserMessage("Couldn't load messages")
+                    _messagesError.value = "Couldn’t load messages. Check your connection and tap Retry."
                 }
             } finally {
                 if (isCurrent(studentId, parentMode = true, generation) && request == messagesRequest) {
@@ -292,15 +297,8 @@ class StudentProfileViewModel(app: Application) : AndroidViewModel(app) {
         val generation = currentGeneration(studentId, parentMode) ?: return
         viewModelScope.launch {
             if (!isCurrent(studentId, parentMode, generation)) return@launch
-            val failure = ResultSlipInputValidation.validate(examName, score, maxScore)
-            if (failure != null) {
-                if (isCurrent(studentId, parentMode, generation)) {
-                    _snackbarMessage.value = failure.message
-                }
-                return@launch
-            }
-            _isSubmittingResult.value = true
-            runCatching {
+            if (ResultSlipInputValidation.validate(examName, score, maxScore) != null) return@launch
+            resultDraft.save.submit(write = {
                 if (parentMode) {
                     AttendanceService.submitResultSlip(
                         studentId = studentId,
@@ -323,65 +321,34 @@ class StudentProfileViewModel(app: Application) : AndroidViewModel(app) {
                         uploadedBy = userId
                     )
                 }
-            }.onSuccess {
+            }) {
                 if (isCurrent(studentId, parentMode, generation)) {
+                    discardResult()
                     loadSlips(studentId, parentMode)
                     onSuccess()
                 }
-            }.onFailure { error ->
-                if (isCurrent(studentId, parentMode, generation)) {
-                    _snackbarMessage.value = error.asUserMessage("Couldn't submit result")
-                }
-            }
-            if (isCurrent(studentId, parentMode, generation)) {
-                _isSubmittingResult.value = false
             }
         }
     }
 
-    fun sendMessage(
-        studentId: String,
-        subject: String?,
-        body: String,
-        onSuccess: () -> Unit
-    ) {
+    fun sendMessage(studentId: String) {
         val generation = currentGeneration(studentId, parentMode = true) ?: return
         viewModelScope.launch {
             if (!isCurrent(studentId, parentMode = true, generation)) return@launch
-            val trimmed = body.trim()
-            if (trimmed.isEmpty()) {
-                if (isCurrent(studentId, parentMode = true, generation)) {
-                    _snackbarMessage.value = "Message cannot be empty."
-                }
-                return@launch
-            }
-            if (PdpaText.containsNric(subject) || PdpaText.containsNric(trimmed)) {
-                if (isCurrent(studentId, parentMode = true, generation)) {
-                    _snackbarMessage.value = PdpaText.NRIC_WARNING
-                }
-                return@launch
-            }
-            _isSendingMessage.value = true
-            runCatching {
+            val draft = messageDraft
+            if (draft.body.isBlank() || draft.hasIdentifier) return@launch
+            draft.send.submit(write = {
                 AttendanceService.sendParentMessage(
                     studentId = studentId,
-                    subject = subject?.trim()?.ifEmpty { null },
-                    body = trimmed
+                    subject = draft.subject.trim().ifEmpty { null },
+                    body = draft.body.trim()
                 )
-            }.onSuccess {
+            }) {
                 if (isCurrent(studentId, parentMode = true, generation)) {
+                    messageDraft = MessageDraft()
                     loadMessages(studentId)
-                    onSuccess()
                 }
-            }.onFailure { error ->
-                if (isCurrent(studentId, parentMode = true, generation)) {
-                    _snackbarMessage.value = error.asUserMessage("Couldn't send message")
-                }
-            }
-            if (isCurrent(studentId, parentMode = true, generation)) {
-                _isSendingMessage.value = false
             }
         }
     }
 }
-

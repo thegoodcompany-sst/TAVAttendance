@@ -4,6 +4,11 @@ import android.content.Context
 import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
 import com.example.tavattendance.data.models.AttendanceStatus
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
@@ -89,8 +94,7 @@ internal fun pendingRecordsBelongToOwner(
 
 private fun PendingAttendanceEnvelope.belongsTo(ownerUserId: String): Boolean {
     val canonicalOwner = canonicalOwnerUserId(ownerUserId) ?: return false
-    return (version == PENDING_QUEUE_VERSION || version == PENDING_QUEUE_PREVIOUS_VERSION) &&
-        canonicalOwnerUserId(this.ownerUserId) == canonicalOwner &&
+    return canonicalOwnerUserId(this.ownerUserId) == canonicalOwner &&
         pendingRecordsBelongToOwner(records, canonicalOwner)
 }
 
@@ -120,22 +124,24 @@ internal fun encodePendingQueue(
 }
 
 /** Returns null for malformed, legacy-unowned, wrong-owner, or mixed-owner data. */
-internal fun decodePendingQueue(raw: String, expectedOwnerUserId: String): List<PendingAttendanceRecord>? {
+internal fun decodePendingQueue(raw: String, expectedOwnerUserId: String): List<PendingAttendanceRecord>? =
+    decodePendingEnvelope(raw, expectedOwnerUserId)?.records
+
+private fun decodePendingEnvelope(raw: String, expectedOwnerUserId: String): PendingAttendanceEnvelope? {
     val envelope = runCatching {
         pendingQueueJson.decodeFromString<PendingAttendanceEnvelope>(raw)
     }.getOrNull()
     if (envelope != null &&
         (envelope.version == PENDING_QUEUE_VERSION || envelope.version == PENDING_QUEUE_PREVIOUS_VERSION)
     ) {
-        return envelope.records.takeIf { envelope.belongsTo(expectedOwnerUserId) }
+        return envelope.takeIf { it.belongsTo(expectedOwnerUserId) }
     }
 
     val legacy = runCatching {
         pendingQueueJson.decodeFromString<LegacyPendingAttendanceEnvelope>(raw)
     }.getOrNull() ?: return null
-    val canonicalOwner = canonicalOwnerUserId(expectedOwnerUserId) ?: return null
-    if (legacy.version != 2 || canonicalOwnerUserId(legacy.ownerUserId) != canonicalOwner) return null
-    return legacy.records.map { record ->
+    if (legacy.version != 2) return null
+    val records = legacy.records.map { record ->
         PendingAttendanceRecord(
             ownerUserId = record.ownerUserId,
             sessionId = record.sessionId,
@@ -148,7 +154,26 @@ internal fun decodePendingQueue(raw: String, expectedOwnerUserId: String): List<
             observedMarkedAt = null,
             didObserveRow = false,
         )
-    }.takeIf { pendingRecordsBelongToOwner(it, canonicalOwner) }
+    }
+    return PendingAttendanceEnvelope(legacy.version, legacy.ownerUserId, records)
+        .takeIf { it.belongsTo(expectedOwnerUserId) }
+}
+
+internal fun activatePendingQueue(
+    raw: String,
+    ownerUserId: String,
+    decrypt: (String) -> String?,
+    save: (List<PendingAttendanceRecord>) -> Boolean,
+    remove: () -> Boolean,
+): Boolean {
+    val encrypted = raw.startsWith(ENCRYPTED_PREFIX)
+    val plaintext = if (encrypted) {
+        // A temporarily unavailable keystore must not erase offline attendance.
+        decrypt(raw) ?: return false
+    } else raw
+    val envelope = decodePendingEnvelope(plaintext, ownerUserId) ?: return remove()
+    if (encrypted && envelope.version == PENDING_QUEUE_VERSION) return true
+    return save(envelope.records)
 }
 
 internal object PendingQueueCipher {
@@ -176,6 +201,33 @@ internal object PendingQueueCipher {
     }
 }
 
+/** A fresh token per sign-in keeps old drains cancelled even if the same user returns. */
+internal class PendingAttendanceOwnership {
+    @Volatile
+    private var current: Token? = null
+
+    val userId: String? get() = current?.userId
+
+    fun setOwner(canonicalOwner: String?): Boolean {
+        if (userId == canonicalOwner) return false
+        current = canonicalOwner?.let { Token(this, it) }
+        return true
+    }
+
+    fun tokenFor(ownerUserId: String): Token? =
+        current?.takeIf { it.userId == canonicalOwnerUserId(ownerUserId) }
+
+    // Compose can emit a reference to a missing stability field for inner classes on incremental builds.
+    class Token(private val ownership: PendingAttendanceOwnership, val userId: String) {
+        fun isCurrent(): Boolean = ownership.current === this
+
+        suspend fun ensureActive() {
+            currentCoroutineContext().ensureActive()
+            if (!isCurrent()) throw CancellationException("Attendance account changed")
+        }
+    }
+}
+
 class PendingAttendanceStore(context: Context) {
     private val prefs = context.getSharedPreferences("pending_attendance", Context.MODE_PRIVATE)
     private val key = "records"
@@ -183,75 +235,71 @@ class PendingAttendanceStore(context: Context) {
     companion object {
         private val queueLock = Any()
 
-        @Volatile
-        private var activeOwnerUserId: String? = null
+        // Auth and roster use separate stores. Share invalidations only, never decrypted records.
+        private val _revision = MutableStateFlow(0L)
+        internal val revision = _revision.asStateFlow()
+
+        private val ownership = PendingAttendanceOwnership()
     }
 
-    /** Activates the authenticated account and purges legacy or foreign queues. */
+    internal fun ownerToken(ownerUserId: String) = ownership.tokenFor(ownerUserId)
+
+    /** Migrates owned queues and purges unowned or foreign queues. */
     fun activateOwner(ownerUserId: String): Boolean {
         val canonicalOwner = canonicalOwnerUserId(ownerUserId) ?: run {
             clear()
             return false
         }
         synchronized(queueLock) {
-            activeOwnerUserId = canonicalOwner
-            val raw = prefs.getString(key, null) ?: return true
-            decryptAndDecode(raw, canonicalOwner)?.let { records ->
-                saveLocked(canonicalOwner, records)
-                return true
-            }
-
-            // One-time migration from the former plaintext JSON preference.
-            // saveLocked verifies the encrypted value before it replaces it.
-            val legacy = decodePendingQueue(raw, canonicalOwner)
-            if (legacy != null && saveLocked(canonicalOwner, legacy)) {
-                return true
-            }
-            prefs.edit().remove(key).commit()
-            return true
+            val ownerChanged = ownership.setOwner(canonicalOwner)
+            if (ownerChanged) _revision.value++
+            val raw = runCatching { prefs.getString(key, null) }.getOrElse { return false }
+                ?: return true
+            return activatePendingQueue(
+                raw, canonicalOwner,
+                decrypt = ::decrypt,
+                save = { saveLocked(canonicalOwner, it) },
+                remove = ::removeLocked,
+            )
         }
     }
 
     fun clear() {
         synchronized(queueLock) {
-            activeOwnerUserId = null
+            ownership.setOwner(null)
             // commit() makes sign-out/account transitions an immediate security boundary.
-            prefs.edit().remove(key).commit()
+            removeLocked()
         }
     }
 
-    private fun loadLocked(ownerUserId: String): List<PendingAttendanceRecord> {
-        val canonicalOwner = canonicalOwnerUserId(ownerUserId) ?: return emptyList()
-        if (activeOwnerUserId != canonicalOwner) return emptyList()
-        val raw = prefs.getString(key, null) ?: return emptyList()
-        val records = decryptAndDecode(raw, canonicalOwner)
-        if (records == null) {
-            // Active-account reads fail closed on legacy, corrupt, or mixed-owner data.
-            prefs.edit().remove(key).commit()
-            return emptyList()
-        }
-        return records
+    private fun removeLocked(): Boolean {
+        val removed = prefs.edit().remove(key).commit()
+        _revision.value++
+        return removed
+    }
+
+    private fun loadLocked(ownerUserId: String): List<PendingAttendanceRecord>? {
+        val canonicalOwner = canonicalOwnerUserId(ownerUserId) ?: return null
+        if (ownership.userId != canonicalOwner) return null
+        val raw = runCatching { prefs.getString(key, null) }.getOrElse { return null } ?: return emptyList()
+        return decodePendingQueue(decrypt(raw) ?: return null, canonicalOwner)
     }
 
     private fun saveLocked(ownerUserId: String, records: List<PendingAttendanceRecord>): Boolean {
         val canonicalOwner = canonicalOwnerUserId(ownerUserId) ?: return false
-        if (activeOwnerUserId != canonicalOwner) return false
+        if (ownership.userId != canonicalOwner) return false
         val encoded = encodePendingQueue(canonicalOwner, records) ?: return false
         val encrypted = runCatching {
             PendingQueueCipher.seal(encoded, getOrCreateKey())
         }.getOrNull() ?: return false
-        if (decryptAndDecode(encrypted, canonicalOwner) == null) return false
-        return prefs.edit().putString(key, encrypted).commit()
+        if (decodePendingQueue(decrypt(encrypted) ?: return false, canonicalOwner) == null) return false
+        val saved = prefs.edit().putString(key, encrypted).commit()
+        _revision.value++
+        return saved
     }
 
-    private fun decryptAndDecode(
-        encrypted: String,
-        ownerUserId: String
-    ): List<PendingAttendanceRecord>? = runCatching {
-        decodePendingQueue(
-            PendingQueueCipher.open(encrypted, getOrCreateKey()),
-            ownerUserId
-        )
+    private fun decrypt(encrypted: String): String? = runCatching {
+        PendingQueueCipher.open(encrypted, getOrCreateKey())
     }.getOrNull()
 
     private fun getOrCreateKey(): SecretKey = synchronized(queueLock) {
@@ -282,10 +330,11 @@ class PendingAttendanceStore(context: Context) {
         notes: String?,
         absenceInformed: Boolean? = null,
         observedMarkedAt: String? = null,
+        afterTransportFailure: Boolean = false,
     ): Boolean = synchronized(queueLock) {
         val canonicalOwner = canonicalOwnerUserId(ownerUserId) ?: return@synchronized false
-        if (activeOwnerUserId != canonicalOwner) return@synchronized false
-        val records = loadLocked(canonicalOwner).toMutableList()
+        if (ownership.userId != canonicalOwner) return@synchronized false
+        val records = loadLocked(canonicalOwner)?.toMutableList() ?: return@synchronized false
         val idx = records.indexOfFirst { it.sessionId == sessionId && it.studentId == studentId }
         if (idx >= 0) {
             // A correction after a prior sync must get a fresh markedAt/clientMutationId and
@@ -298,7 +347,8 @@ class PendingAttendanceStore(context: Context) {
                 absenceInformed = absenceInformed,
                 clientMutationId = UUID.randomUUID().toString(),
                 markedAt = java.time.Instant.now().toString(),
-            )
+                afterTransportFailure = afterTransportFailure,
+            ) ?: return@synchronized false
         } else {
             records.add(
                 PendingAttendanceRecord(
@@ -319,22 +369,26 @@ class PendingAttendanceStore(context: Context) {
         saveLocked(canonicalOwner, records)
     }
 
-    fun allPending(ownerUserId: String): List<PendingAttendanceRecord> = synchronized(queueLock) {
-        loadLocked(ownerUserId).filter { !it.isSynced }
-    }
+    /** Null means this sign-in's queue could not be checked. Only an empty list confirms no pending work. */
+    internal fun allPending(token: PendingAttendanceOwnership.Token): List<PendingAttendanceRecord>? =
+        synchronized(queueLock) {
+            if (!token.isCurrent()) return@synchronized null
+            loadLocked(token.userId)?.filter { !it.isSynced }
+        }
 
     fun quarantine(ownerUserId: String, clientMutationId: String): Boolean = synchronized(queueLock) {
-        val records = loadLocked(ownerUserId).map {
+        val records = loadLocked(ownerUserId) ?: return@synchronized false
+        saveLocked(ownerUserId, records.map {
             if (it.clientMutationId == clientMutationId) it.copy(isQuarantined = true) else it
-        }
-        saveLocked(ownerUserId, records)
+        })
     }
 
     fun markSynced(ownerUserId: String, clientMutationIds: Set<String>): Boolean =
         synchronized(queueLock) {
             val canonicalOwner = canonicalOwnerUserId(ownerUserId) ?: return@synchronized false
-            if (activeOwnerUserId != canonicalOwner) return@synchronized false
-            saveLocked(canonicalOwner, recordsAfterSync(loadLocked(canonicalOwner), clientMutationIds))
+            if (ownership.userId != canonicalOwner) return@synchronized false
+            val records = loadLocked(canonicalOwner) ?: return@synchronized false
+            saveLocked(canonicalOwner, recordsAfterSync(records, clientMutationIds))
         }
 }
 
@@ -344,7 +398,7 @@ internal fun observedServerMarkedAt(
     rosterMarkedAt: String?,
 ): String? = if (rosterStatus != null) rosterMarkedAt else null
 
-/** In-place correction: rotate mutation id/time, keep the original observed snapshot. */
+/** An explicit offline edit can requeue a rejected mark. Automatic fallback cannot. */
 internal fun correctedPendingRecord(
     existing: PendingAttendanceRecord,
     status: AttendanceStatus?,
@@ -352,15 +406,19 @@ internal fun correctedPendingRecord(
     absenceInformed: Boolean?,
     clientMutationId: String,
     markedAt: String,
-): PendingAttendanceRecord = existing.copy(
-    status = status,
-    notes = notes,
-    absenceInformed = absenceInformed,
-    clientMutationId = clientMutationId,
-    markedAt = markedAt,
-    isSynced = false,
-    isQuarantined = false,
-)
+    afterTransportFailure: Boolean = false,
+): PendingAttendanceRecord? {
+    if (afterTransportFailure && existing.isQuarantined) return null
+    return existing.copy(
+        status = status,
+        notes = notes,
+        absenceInformed = absenceInformed,
+        clientMutationId = clientMutationId,
+        markedAt = markedAt,
+        isSynced = false,
+        isQuarantined = false,
+    )
+}
 
 /** Synced attendance contains student identifiers and has no offline purpose.
  * Remove it immediately, including legacy rows previously retained as synced. */
@@ -382,14 +440,19 @@ internal fun isPermanentAttendanceRejection(error: Throwable): Boolean {
 /** Split atomic permanent failures; acknowledge each successful chunk before continuing. */
 internal suspend fun <T> syncOfflineAttendance(
     records: List<T>,
+    ownerToken: PendingAttendanceOwnership.Token,
     isPermanent: (Throwable) -> Boolean = ::isPermanentAttendanceRejection,
     send: suspend (List<T>) -> Unit,
     quarantine: (T) -> Unit,
 ) {
     suspend fun submit(batch: List<T>) {
+        ownerToken.ensureActive()
         try {
             send(batch)
+        } catch (cancelled: CancellationException) {
+            throw cancelled
         } catch (error: Exception) {
+            ownerToken.ensureActive()
             if (!isPermanent(error)) throw error
             if (batch.size == 1) {
                 quarantine(batch.single())
@@ -399,6 +462,7 @@ internal suspend fun <T> syncOfflineAttendance(
                 submit(batch.drop(middle))
             }
         }
+        ownerToken.ensureActive()
     }
     for (batch in records.chunked(500)) submit(batch)
 }

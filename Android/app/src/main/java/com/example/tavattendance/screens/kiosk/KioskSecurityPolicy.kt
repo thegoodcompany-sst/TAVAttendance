@@ -1,5 +1,6 @@
 package com.example.tavattendance.screens.kiosk
 
+import com.example.tavattendance.data.models.KioskAction
 import java.security.MessageDigest
 import javax.crypto.SecretKeyFactory
 import javax.crypto.spec.PBEKeySpec
@@ -45,11 +46,6 @@ internal fun hashPinLegacy(pin: String, salt: String): String {
 internal fun secureEquals(a: String, b: String): Boolean =
     MessageDigest.isEqual(a.toByteArray(Charsets.UTF_8), b.toByteArray(Charsets.UTF_8))
 
-/** Shared across ViewModel instances so a second caller cannot race persisted PIN state. */
-internal val kioskPinAttemptLock = Any()
-
-enum class KioskAction { SignIn, MarkPresent, MarkLate, MarkAbsentInformed, MarkAbsentNoNotice, Clear }
-
 /** Pure policy helpers kept separate from Compose so the security boundary is unit-testable. */
 internal fun shouldLockKioskOnStart(storedPin: String): Boolean = storedPin.isNotEmpty()
 
@@ -71,6 +67,7 @@ internal sealed interface KioskUnlockResult {
     data class IncorrectPin(val attemptsRemaining: Int) : KioskUnlockResult
     data class LockedOut(val lockedUntilMillis: Long) : KioskUnlockResult
     data object NotConfigured : KioskUnlockResult
+    data object Unavailable : KioskUnlockResult
 }
 
 internal fun isKioskUnlockBlocked(state: KioskLockoutState, nowMillis: Long): Boolean =

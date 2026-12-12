@@ -197,13 +197,7 @@ fun PastSessionScreen(
                     modifier = Modifier.fillMaxWidth()
                 )
                 if (flags[FeatureFlags.SESSION_NOTES] == true) {
-                    OutlinedTextField(
-                        value = notes,
-                        onValueChange = { notes = it },
-                        label = { Text("Notes (optional)") },
-                        minLines = 3,
-                        modifier = Modifier.fillMaxWidth()
-                    )
+                    PastSessionNotesField(notes) { notes = it }
                 }
                 TutorSelector(tutors = tutors, selectedId = tutorId, onSelected = { tutorId = it })
             }
@@ -261,12 +255,14 @@ class HistoricalSessionViewModel(app: Application) : AndroidViewModel(app) {
             _isLoading.value = true
             runCatching {
                 coroutineScope {
-                    val sessions = async { AttendanceService.fetchSessions(classId) }
+                    val session = async { AttendanceService.fetchSession(sessionId) }
                     val roster = async { AttendanceService.fetchRetrospectiveRoster(sessionId) }
                     val students = async { AttendanceService.fetchAllStudents() }
                     val tutors = async { AttendanceService.fetchTutors() }
                     EditorLoad(
-                        session = sessions.await().first { it.id == sessionId },
+                        session = requireNotNull(session.await()?.takeIf { it.classId == classId }) {
+                            "Session unavailable for this class."
+                        },
                         roster = roster.await(),
                         students = students.await(),
                         tutors = tutors.await()
@@ -412,13 +408,7 @@ fun HistoricalSessionScreen(
                 }
                 if (flags[FeatureFlags.SESSION_NOTES] == true) {
                     item {
-                        OutlinedTextField(
-                            value = notes,
-                            onValueChange = { notes = it },
-                            label = { Text("Notes (optional)") },
-                            minLines = 3,
-                            modifier = Modifier.fillMaxWidth()
-                        )
+                        PastSessionNotesField(notes) { notes = it }
                     }
                 }
                 item { TutorSelector(tutors, tutorId) { tutorId = it } }
@@ -461,9 +451,11 @@ fun HistoricalSessionScreen(
         }
     }
 
-    val rosterIds = roster.mapTo(mutableSetOf()) { it.studentId }
-    val availableStudents = students.filterNot { it.id in rosterIds }
     if (showStudentPicker) {
+        val availableStudents = remember(roster, students) {
+            val rosterIds = roster.mapTo(mutableSetOf()) { it.studentId }
+            students.filterNot { it.id in rosterIds }
+        }
         AlertDialog(
             onDismissRequest = { showStudentPicker = false },
             title = { Text("Add Student") },
@@ -507,6 +499,18 @@ fun HistoricalSessionScreen(
             confirmButton = { TextButton(onClick = { selectedStudent = null }) { Text("Cancel") } }
         )
     }
+}
+
+@Composable
+private fun PastSessionNotesField(notes: String, onValueChange: (String) -> Unit) {
+    OutlinedTextField(
+        value = notes,
+        onValueChange = onValueChange,
+        label = { Text("Notes (optional)") },
+        supportingText = { Text("Leave out NRIC and FIN numbers and other sensitive identifiers.") },
+        minLines = 3,
+        modifier = Modifier.fillMaxWidth()
+    )
 }
 
 @Composable

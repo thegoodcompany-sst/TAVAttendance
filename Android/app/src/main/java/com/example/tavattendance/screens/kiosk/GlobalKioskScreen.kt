@@ -26,8 +26,9 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.example.tavattendance.core.TrackScreen
 import com.example.tavattendance.data.service.FeatureFlags
-import java.text.SimpleDateFormat
-import java.util.*
+import java.time.LocalDate
+import java.time.format.DateTimeFormatter
+import java.util.Locale
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 
@@ -41,6 +42,7 @@ fun GlobalKioskScreen(
     val entries by vm.entries.collectAsState()
     val isLoading by vm.isLoading.collectAsState()
     val pendingIds by vm.pendingIds.collectAsState()
+    val pendingChange by vm.pendingChange.collectAsState()
     val showPinUnlock by vm.showPinUnlock.collectAsState()
     val showSettings by vm.showSettings.collectAsState()
     val snackbarMessage by vm.snackbarMessage.collectAsState()
@@ -58,8 +60,9 @@ fun GlobalKioskScreen(
 
     // QR sign-in (flag qr_sign_in): student-facing like the card grid itself —
     // scanning only ever runs the same sign-in path a card tap would, so no admin gate.
-    val qrSignInEnabled = featureFlags[FeatureFlags.QR_SIGN_IN] == true
+    val qrSignInEnabled = featureFlags[FeatureFlags.QR_SIGN_IN] == true && entries.any { !it.isClosed }
     var showQrScanner by remember { mutableStateOf(false) }
+    LaunchedEffect(qrSignInEnabled) { if (!qrSignInEnabled) showQrScanner = false }
 
     // System back must never be an escape hatch from a student-facing kiosk. An authenticated
     // admin gets an explicit Exit Kiosk control in the header below.
@@ -69,7 +72,7 @@ fun GlobalKioskScreen(
     // Close any admin-only overlays at the same time so they cannot remain interactive when
     // the app returns in its newly locked state.
     val lifecycleOwner = LocalLifecycleOwner.current
-    DisposableEffect(lifecycleOwner) {
+    DisposableEffect(lifecycleOwner, vm) {
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_STOP) {
                 showStudySpace = false
@@ -78,11 +81,15 @@ fun GlobalKioskScreen(
             }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
-        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+        onDispose {
+            lifecycleOwner.lifecycle.removeObserver(observer)
+            vm.relockConfiguredKiosk()
+        }
     }
 
-    val attending = entries.count { it.isAttending }
-    val today = SimpleDateFormat("EEEE, MMMM d, yyyy", Locale.US).format(Date())
+    val attending = remember(entries) { entries.count { it.isAttending } }
+    val date = LocalDate.now()
+    val today = remember(date) { date.format(DateTimeFormatter.ofPattern("EEEE, MMMM d, yyyy", Locale.US)) }
 
     // SP-06: Snackbar host for surfacing errors.
     val snackbarHostState = remember { SnackbarHostState() }
@@ -152,7 +159,7 @@ fun GlobalKioskScreen(
                                 Text("Study Space")
                             }
                         }
-                        if (qrSignInEnabled && entries.isNotEmpty()) {
+                        if (qrSignInEnabled) {
                             TextButton(onClick = { showQrScanner = true }) {
                                 Text("Scan QR")
                             }
@@ -248,11 +255,20 @@ fun GlobalKioskScreen(
                                 entry = entry,
                                 isPending = entry.studentId in pendingIds,
                                 isAdminMode = isAdminMode,
-                                onTap = { vm.onCardTap(entry) },
                                 onAction = { action -> vm.handleAction(entry, action) }
                             )
                         }
                     }
+                }
+            }
+
+            if (isAdminMode) {
+                pendingChange?.let { change ->
+                    OnTimeConfirmationDialog(
+                        change = change,
+                        onDismiss = { vm.dismissChange(change) },
+                        onConfirm = { vm.confirmChange(change) },
+                    )
                 }
             }
 
@@ -268,7 +284,7 @@ fun GlobalKioskScreen(
                 KioskSettingsSheet(vm = vm, onDismiss = { vm.hideSettingsDialog() })
             }
 
-            if (showStudySpace) {
+            if (isAdminMode && showStudySpace) {
                 StudySpaceScreen(onDismiss = { showStudySpace = false })
             }
 

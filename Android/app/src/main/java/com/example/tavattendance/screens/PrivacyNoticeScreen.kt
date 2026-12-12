@@ -1,6 +1,5 @@
 package com.example.tavattendance.screens
 
-import android.app.Application
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
@@ -10,51 +9,49 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
-import androidx.lifecycle.AndroidViewModel
-import androidx.lifecycle.viewModelScope
-import androidx.lifecycle.viewmodel.compose.viewModel
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
+import com.example.tavattendance.core.ErrorRetry
 import com.example.tavattendance.data.models.PolicyDocument
 import com.example.tavattendance.data.service.AttendanceService
-import kotlinx.coroutines.flow.MutableStateFlow
-import kotlinx.coroutines.flow.asStateFlow
-import kotlinx.coroutines.launch
+import kotlinx.coroutines.CancellationException
 
-class PrivacyNoticeViewModel(app: Application) : AndroidViewModel(app) {
-    private val _doc = MutableStateFlow<PolicyDocument?>(null)
-    val doc = _doc.asStateFlow()
+private sealed interface NoticeState {
+    data object Loading : NoticeState
+    data object Failed : NoticeState
+    data class Loaded(val document: PolicyDocument?) : NoticeState
+}
 
-    private val _isLoading = MutableStateFlow(true)
-    val isLoading = _isLoading.asStateFlow()
-
-    private val _error = MutableStateFlow<String?>(null)
-    val error = _error.asStateFlow()
-
-    init { load() }
-
-    fun load() {
-        viewModelScope.launch {
-            _isLoading.value = true
-            _error.value = null
-            runCatching { AttendanceService.fetchPrivacyNotice() }
-                .onSuccess { _doc.value = it }
-                .onFailure { _error.value = it.message ?: "Failed to load privacy notice" }
-            _isLoading.value = false
-        }
+@Composable
+internal fun PrivacyNoticeScreen(onBack: () -> Unit) {
+    Dialog(
+        onDismissRequest = onBack,
+        properties = DialogProperties(usePlatformDefaultWidth = false)
+    ) {
+        NoticeContent(onBack)
     }
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun PrivacyNoticeScreen(
-    onBack: () -> Unit,
-    vm: PrivacyNoticeViewModel = viewModel()
-) {
-    val doc by vm.doc.collectAsState()
-    val isLoading by vm.isLoading.collectAsState()
-    val error by vm.error.collectAsState()
-    val currentDoc = doc
-    val currentError = error
+private fun NoticeContent(onBack: () -> Unit) {
+    var attempt by remember { mutableIntStateOf(0) }
+    val state by produceState<NoticeState>(NoticeState.Loading, attempt) {
+        value = NoticeState.Loading
+        value = try {
+            NoticeState.Loaded(AttendanceService.fetchPrivacyNotice())
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            NoticeState.Failed
+        }
+    }
+    val currentDoc = (state as? NoticeState.Loaded)?.document
 
     Scaffold(
         topBar = {
@@ -68,29 +65,35 @@ fun PrivacyNoticeScreen(
             )
         }
     ) { padding ->
-        Box(modifier = Modifier.fillMaxSize().padding(padding)) {
+        Box(
+            modifier = Modifier.fillMaxSize().padding(padding),
+            contentAlignment = Alignment.Center
+        ) {
             when {
-                isLoading -> CircularProgressIndicator(modifier = Modifier.align(Alignment.Center))
-                currentError != null -> Column(
-                    modifier = Modifier.align(Alignment.Center).padding(16.dp),
-                    horizontalAlignment = Alignment.CenterHorizontally
-                ) {
-                    Text(currentError, color = MaterialTheme.colorScheme.error)
-                    Spacer(Modifier.height(8.dp))
-                    Button(onClick = { vm.load() }) { Text("Retry") }
-                }
+                state == NoticeState.Loading -> CircularProgressIndicator()
+                state == NoticeState.Failed -> ErrorRetry(
+                    message = "We couldn't load the privacy notice. Check your connection and try again.",
+                    onRetry = { attempt++ },
+                    modifier = Modifier.verticalScroll(rememberScrollState())
+                        .semantics { liveRegion = LiveRegionMode.Polite }
+                )
                 currentDoc == null -> Text(
                     "No privacy notice is currently published.",
-                    modifier = Modifier.align(Alignment.Center),
+                    modifier = Modifier.padding(16.dp).semantics { liveRegion = LiveRegionMode.Polite },
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
                 else -> Column(
                     modifier = Modifier
+                        .widthIn(max = 680.dp)
                         .fillMaxSize()
                         .verticalScroll(rememberScrollState())
                         .padding(16.dp)
                 ) {
-                    Text(currentDoc.title, style = MaterialTheme.typography.headlineSmall)
+                    Text(
+                        currentDoc.title,
+                        style = MaterialTheme.typography.headlineSmall,
+                        modifier = Modifier.semantics { heading() }
+                    )
                     Spacer(Modifier.height(4.dp))
                     Text(
                         "Version ${currentDoc.version}",

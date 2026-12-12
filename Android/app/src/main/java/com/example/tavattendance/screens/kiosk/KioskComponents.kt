@@ -15,16 +15,16 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import com.example.tavattendance.data.models.AttendanceStatus
 import com.example.tavattendance.data.models.AttendanceStatusLabel
+import com.example.tavattendance.data.models.KioskAction
 import com.example.tavattendance.data.models.KioskEntry
-import java.text.SimpleDateFormat
-import java.util.*
+import com.example.tavattendance.screens.attendanceTimeLabel
+import java.time.ZoneId
 
 @Composable
 internal fun KioskCard(
     entry: KioskEntry,
     isPending: Boolean,
     isAdminMode: Boolean,
-    onTap: () -> Unit,
     onAction: (KioskAction) -> Unit
 ) {
     val statusColor: Color = when (entry.status) {
@@ -36,35 +36,13 @@ internal fun KioskCard(
 
     val statusLabel = AttendanceStatusLabel.text(entry.status, entry.absenceInformed)
 
-    val canTap = entry.status == null ||
-            (isAdminMode && (entry.status == AttendanceStatus.late || entry.status == AttendanceStatus.absent))
-
-    val timeFmt = SimpleDateFormat("h:mm a", Locale.US)
+    val tapAction = kioskTapAction(entry, isAdminMode)
 
     DropdownMenuCard(
-        enabled = !isPending,
-        canTap = canTap,
-        onTap = onTap,
-        contextMenuItems = buildList {
-            if (isAdminMode) {
-                if (entry.status != AttendanceStatus.late && entry.status != AttendanceStatus.absent) {
-                    add("Mark as Late" to KioskAction.MarkLate)
-                }
-                if (entry.status != null) {
-                    add("Clear attendance" to KioskAction.Clear)
-                }
-                if (entry.status != AttendanceStatus.present && entry.status != null) {
-                    add("Mark as On Time" to KioskAction.MarkPresent)
-                }
-                // Allow correcting informed/no-notice without clearing first.
-                if (entry.status != AttendanceStatus.absent || entry.absenceInformed != true) {
-                    add("Absent — Informed" to KioskAction.MarkAbsentInformed)
-                }
-                if (entry.status != AttendanceStatus.absent || entry.absenceInformed != false) {
-                    add("Absent — Did not inform" to KioskAction.MarkAbsentNoNotice)
-                }
-            }
-        },
+        enabled = !isPending && !entry.isClosed,
+        canTap = tapAction != null,
+        onTap = { tapAction?.let(onAction) },
+        contextMenuItems = if (isAdminMode && !entry.isClosed) kioskMenuItems(entry) else emptyList(),
         onMenuAction = onAction
     ) {
         Card(
@@ -100,29 +78,75 @@ internal fun KioskCard(
                         Text(statusLabel, style = MaterialTheme.typography.labelSmall, color = statusColor)
                         if (entry.status != null) {
                             if (entry.markedAt != null) {
-                                val markedDate = runCatching {
-                                    Date(java.time.Instant.parse(entry.markedAt).toEpochMilli())
-                                }.getOrNull()
-                                markedDate?.let {
+                                val zone = ZoneId.systemDefault()
+                                val markedTime = remember(entry.markedAt, zone) {
+                                    attendanceTimeLabel(entry.markedAt, zone)
+                                }
+                                markedTime?.let {
                                     Text(
-                                        timeFmt.format(it),
+                                        it,
                                         style = MaterialTheme.typography.labelSmall,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant
                                     )
                                 }
                             }
-                            if (isAdminMode && entry.status != AttendanceStatus.present) {
+                            if (tapAction == KioskAction.MarkPresent) {
                                 Text(
-                                    "Tap → On Time",
+                                    "Change to On Time…",
                                     style = MaterialTheme.typography.labelSmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
                             }
                         }
+                        entry.closedMessage?.let {
+                            Text(
+                                it,
+                                style = MaterialTheme.typography.labelMedium,
+                                textAlign = TextAlign.Center,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
                     }
                 }
             }
         }
+    }
+}
+
+@Composable
+internal fun OnTimeConfirmationDialog(
+    change: OnTimeChange,
+    onDismiss: () -> Unit,
+    onConfirm: () -> Unit,
+) {
+    val card = change.card
+    val status = AttendanceStatusLabel.text(card.status, card.absenceInformed)
+    val scope = if (card.sessions.size > 1) " This change applies to all ${card.sessions.size} sessions." else ""
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Mark ${card.fullName} as On Time?") },
+        text = { Text("Currently marked $status.$scope") },
+        confirmButton = { Button(onClick = onConfirm) { Text("Mark as On Time") } },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } },
+    )
+}
+
+private fun kioskMenuItems(entry: KioskEntry) = buildList {
+    if (entry.status != AttendanceStatus.late && entry.status != AttendanceStatus.absent) {
+        add("Mark as Late" to KioskAction.MarkLate)
+    }
+    if (entry.status != null) {
+        add("Clear attendance" to KioskAction.Clear)
+    }
+    if (entry.status != AttendanceStatus.present && entry.status != null) {
+        add("Mark as On Time" to KioskAction.MarkPresent)
+    }
+    // Allow correcting informed/no-notice without clearing first.
+    if (entry.status != AttendanceStatus.absent || entry.absenceInformed != true) {
+        add("Absent — Informed" to KioskAction.MarkAbsentInformed)
+    }
+    if (entry.status != AttendanceStatus.absent || entry.absenceInformed != false) {
+        add("Absent — Did not inform" to KioskAction.MarkAbsentNoNotice)
     }
 }
 
@@ -140,12 +164,15 @@ internal fun DropdownMenuCard(
     onMenuAction: (KioskAction) -> Unit,
     content: @Composable () -> Unit
 ) {
+    if (!enabled) {
+        content()
+        return
+    }
     var menuExpanded by remember { mutableStateOf(false) }
     Box(
         modifier = Modifier
             .fillMaxWidth()
             .combinedClickable(
-                enabled = enabled,
                 onClick = {
                     if (canTap) onTap()
                     else if (contextMenuItems.isNotEmpty()) menuExpanded = true

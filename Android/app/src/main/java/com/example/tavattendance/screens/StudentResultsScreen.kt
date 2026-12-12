@@ -19,10 +19,23 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import com.example.tavattendance.data.models.GradeBands
 import com.example.tavattendance.data.models.ResultSubject
 import com.example.tavattendance.data.models.Student
+import com.example.tavattendance.data.models.StudentResult
 import com.example.tavattendance.data.service.AttendanceService
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
+
+internal fun gradesByStudent(results: List<StudentResult>): Map<String, Map<ResultSubject, String>> {
+    val grades = mutableMapOf<String, MutableMap<ResultSubject, String>>()
+    for (result in results) {
+        val subject = ResultSubject.fromRaw(result.subject) ?: continue
+        grades.getOrPut(result.studentId) { mutableMapOf() }[subject] = result.grade
+    }
+    return grades
+}
 
 /**
  * Tutor-facing Students tab: student list with per-subject grade entry. RLS limits the
@@ -53,45 +66,39 @@ class StudentResultsViewModel(app: Application) : AndroidViewModel(app) {
             _isLoading.value = true
             _error.value = null
             runCatching {
-                val students = AttendanceService.fetchAllStudents()
-                val subjects = AttendanceService.fetchMyClasses()
-                    .mapNotNull { ResultSubject.normalizing(it.subject) }
-                    .distinct()
-                    .sortedBy { it.raw }
-                val grades = AttendanceService.fetchStudentResults()
-                    .mapNotNull { r -> ResultSubject.fromRaw(r.subject)?.let { r.studentId to (it to r.grade) } }
-                    .groupBy({ it.first }, { it.second })
-                    .mapValues { (_, pairs) -> pairs.toMap() }
-                Triple(students, subjects, grades)
+                coroutineScope {
+                    val students = async { AttendanceService.fetchAllStudents() }
+                    val subjects = async {
+                        AttendanceService.fetchMyClasses()
+                            .mapNotNull { ResultSubject.normalizing(it.subject) }
+                            .distinct()
+                            .sortedBy { it.raw }
+                    }
+                    val grades = gradesByStudent(AttendanceService.fetchStudentResults())
+                    Triple(students.await(), subjects.await(), grades)
+                }
             }.onSuccess { (students, subjects, grades) ->
                 _students.value = students
                 _subjects.value = subjects
                 _grades.value = grades
             }.onFailure { e ->
-                _error.value = e.localizedMessage ?: e.javaClass.simpleName
+                if (e is CancellationException) throw e
+                _error.value = "Couldn’t load students and grades. Check your connection and tap Retry."
             }
             _isLoading.value = false
         }
     }
 
-    /** Persist a grade change; on success update local state. Returns null on success,
-     * or an error message to show (caller reverts the picker). */
-    suspend fun saveGrade(studentId: String, subject: ResultSubject, grade: String?): String? =
-        runCatching {
-            if (grade.isNullOrEmpty()) {
-                AttendanceService.deleteStudentResult(studentId, subject)
-            } else {
-                AttendanceService.upsertStudentResult(studentId, subject, grade)
-            }
-        }.fold(
-            onSuccess = {
-                val forStudent = _grades.value[studentId].orEmpty().toMutableMap()
-                if (grade.isNullOrEmpty()) forStudent.remove(subject) else forStudent[subject] = grade
-                _grades.value = _grades.value + (studentId to forStudent)
-                null
-            },
-            onFailure = { it.localizedMessage ?: it.javaClass.simpleName }
-        )
+    suspend fun saveGrade(studentId: String, subject: ResultSubject, grade: String?) {
+        if (grade.isNullOrEmpty()) {
+            AttendanceService.deleteStudentResult(studentId, subject)
+        } else {
+            AttendanceService.upsertStudentResult(studentId, subject, grade)
+        }
+        val forStudent = _grades.value[studentId].orEmpty().toMutableMap()
+        if (grade.isNullOrEmpty()) forStudent.remove(subject) else forStudent[subject] = grade
+        _grades.value = _grades.value + (studentId to forStudent)
+    }
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -181,10 +188,18 @@ private fun ResultEntrySheet(
     student: Student,
     subjects: List<ResultSubject>,
     grades: Map<ResultSubject, String>,
-    onSave: suspend (ResultSubject, String?) -> String?,
+    onSave: suspend (ResultSubject, String?) -> Unit,
     onDismiss: () -> Unit
 ) {
-    ModalBottomSheet(onDismissRequest = onDismiss) {
+    val saves = remember(student.id, subjects) {
+        subjects.associateWith {
+            DraftWrite("Grade change unconfirmed. Check your connection and select the intended grade again.")
+        }
+    }
+    val sheetState = rememberModalBottomSheetState(confirmValueChange = { value ->
+        value != SheetValue.Hidden || saves.values.none { it.busy }
+    })
+    ModalBottomSheet(onDismissRequest = onDismiss, sheetState = sheetState) {
         Column(
             modifier = Modifier.fillMaxWidth().padding(horizontal = 24.dp).padding(bottom = 32.dp),
             verticalArrangement = Arrangement.spacedBy(16.dp)
@@ -202,6 +217,7 @@ private fun ResultEntrySheet(
                         student = student,
                         subject = subject,
                         initialGrade = grades[subject],
+                        save = saves.getValue(subject),
                         onSave = onSave
                     )
                 }
@@ -216,11 +232,12 @@ private fun GradeRow(
     student: Student,
     subject: ResultSubject,
     initialGrade: String?,
-    onSave: suspend (ResultSubject, String?) -> String?
+    save: DraftWrite,
+    onSave: suspend (ResultSubject, String?) -> Unit
 ) {
     var grade by remember(subject) { mutableStateOf(initialGrade ?: "") }
     var expanded by remember { mutableStateOf(false) }
-    var error by remember { mutableStateOf<String?>(null) }
+    val error = save.error
     val scope = rememberCoroutineScope()
 
     // Primary (PSLE AL) vs secondary (O-Level) band first, based on year_of_study; both
@@ -232,31 +249,30 @@ private fun GradeRow(
     }
 
     fun select(newValue: String) {
-        val oldValue = grade
-        grade = newValue
+        if (save.busy) return
         expanded = false
         scope.launch {
-            val err = onSave(subject, newValue.ifEmpty { null })
-            if (err != null) {
-                error = "Couldn't save ${subject.displayName} grade: $err"
-                grade = oldValue
-            } else {
-                error = null
+            save.submit(write = { onSave(subject, newValue.ifEmpty { null }) }) {
+                grade = newValue
             }
         }
     }
 
-    ExposedDropdownMenuBox(expanded = expanded, onExpandedChange = { expanded = it }) {
+    ExposedDropdownMenuBox(expanded = expanded, onExpandedChange = { expanded = it && !save.busy }) {
         OutlinedTextField(
             value = grade.ifEmpty { "Not graded" },
             onValueChange = {},
             readOnly = true,
+            enabled = !save.busy,
             label = { Text(subject.displayName) },
             isError = error != null,
             supportingText = error?.let { { Text(it, color = MaterialTheme.colorScheme.error) } },
-            trailingIcon = { ExposedDropdownMenuDefaults.TrailingIcon(expanded = expanded) },
+            trailingIcon = {
+                if (save.busy) CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp)
+                else ExposedDropdownMenuDefaults.TrailingIcon(expanded = expanded)
+            },
             modifier = Modifier.fillMaxWidth().menuAnchor(
-                MenuAnchorType.PrimaryNotEditable
+                MenuAnchorType.PrimaryNotEditable, enabled = !save.busy
             )
         )
         ExposedDropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }) {

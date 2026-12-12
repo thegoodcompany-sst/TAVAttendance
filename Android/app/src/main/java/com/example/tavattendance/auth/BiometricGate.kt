@@ -6,10 +6,9 @@ import androidx.biometric.BiometricManager
 import androidx.biometric.BiometricManager.Authenticators.BIOMETRIC_STRONG
 import androidx.biometric.BiometricManager.Authenticators.DEVICE_CREDENTIAL
 import androidx.biometric.BiometricPrompt
-import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.material3.Button
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -21,10 +20,11 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
-import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.style.TextAlign
 import androidx.core.content.ContextCompat
+import androidx.core.content.edit
 import androidx.fragment.app.FragmentActivity
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
@@ -39,7 +39,7 @@ object BiometricPrefs {
     fun isEnabled(context: Context) = prefs(context).getBoolean(KEY, false)
 
     fun setEnabled(context: Context, enabled: Boolean) {
-        prefs(context).edit().putBoolean(KEY, enabled).apply()
+        prefs(context).edit { putBoolean(KEY, enabled) }
     }
 
     fun isAvailable(context: Context) =
@@ -75,29 +75,25 @@ fun showBiometricPrompt(
     prompt.authenticate(info)
 }
 
-/**
- * Top-bar action toggling biometric unlock, shown only when biometrics are
- * available. Enabling runs one prompt first to confirm it works.
- */
 @Composable
-fun BiometricToggleAction() {
+internal fun BiometricMenuItem(onDismiss: () -> Unit) {
     val context = LocalContext.current
     if (!BiometricPrefs.isAvailable(context)) return
     val activity = context.fragmentActivityOrNull() ?: return
-    var enabled by rememberSaveable { mutableStateOf(BiometricPrefs.isEnabled(context)) }
-    TextButton(onClick = {
-        if (enabled) {
-            BiometricPrefs.setEnabled(context, false)
-            enabled = false
-        } else {
-            showBiometricPrompt(activity, "Enable biometric unlock") {
-                BiometricPrefs.setEnabled(context, true)
-                enabled = true
+    val enabled = BiometricPrefs.isEnabled(context)
+    DropdownMenuItem(
+        text = { Text(if (enabled) "Disable biometric unlock" else "Enable biometric unlock") },
+        onClick = {
+            onDismiss()
+            if (enabled) {
+                BiometricPrefs.setEnabled(context, false)
+            } else {
+                showBiometricPrompt(activity, "Enable biometric unlock") {
+                    BiometricPrefs.setEnabled(context, true)
+                }
             }
         }
-    }) {
-        Text(if (enabled) "Biometric ✓" else "Biometric")
-    }
+    )
 }
 
 /**
@@ -121,7 +117,6 @@ fun BiometricGate(onSignOut: () -> Unit, content: @Composable () -> Unit) {
         return
     }
 
-    // ponytail: relocks on every stop incl. brief app switches; add a grace timer if users complain.
     val lifecycleOwner = LocalLifecycleOwner.current
     DisposableEffect(lifecycleOwner) {
         val observer = LifecycleEventObserver { _, event ->
@@ -141,12 +136,8 @@ fun BiometricGate(onSignOut: () -> Unit, content: @Composable () -> Unit) {
     }
 
     Surface(modifier = Modifier.fillMaxSize()) {
-        Column(
-            modifier = Modifier.fillMaxSize(),
-            horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.Center
-        ) {
-            Text("TAVA Attendance", style = MaterialTheme.typography.headlineSmall)
+        AccountAccessLayout {
+            Text("TAVA Attendance", style = MaterialTheme.typography.headlineSmall, textAlign = TextAlign.Center)
             Button(onClick = {
                 showBiometricPrompt(activity, "Unlock TAVA Attendance") { unlocked = true }
             }) {

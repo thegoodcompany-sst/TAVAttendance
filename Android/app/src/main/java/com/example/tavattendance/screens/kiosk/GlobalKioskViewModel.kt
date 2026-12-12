@@ -7,16 +7,22 @@ import android.net.Network
 import android.net.NetworkCapabilities
 import android.net.NetworkRequest
 import android.provider.Settings.Secure
+import androidx.core.content.edit
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.tavattendance.core.Analytics
 import com.example.tavattendance.core.AnalyticsEventType
 import com.example.tavattendance.core.SafeLog
+import com.example.tavattendance.core.SupabaseClient
 import com.example.tavattendance.data.models.AttendanceStatus
+import com.example.tavattendance.data.models.KioskAction
 import com.example.tavattendance.data.models.KioskEntry
 import com.example.tavattendance.data.service.AttendanceService
+import com.example.tavattendance.data.service.KioskAttendanceDataSource
+import io.github.jan.supabase.auth.auth
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.channels.awaitClose
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -38,9 +44,10 @@ class GlobalKioskViewModel(app: Application) : AndroidViewModel(app) {
     private val _pendingIds = MutableStateFlow<Set<String>>(emptySet())
     val pendingIds = _pendingIds.asStateFlow()
 
-    // SEC-02: persist lockout state in SharedPreferences so rotation / back
-    // cannot reset the brute-force counter.
-    private val _failedAttempts = MutableStateFlow(prefs.getInt("failed_attempts", 0))
+    private val cardActions = KioskCardActions(::submitAction)
+    internal val pendingChange = cardActions.pendingChange
+
+    // Recreating the activity must leave the lockout in force.
     private val _lockedUntil = MutableStateFlow(prefs.getLong("locked_until", 0L))
     val lockedUntil = _lockedUntil.asStateFlow()
 
@@ -98,10 +105,41 @@ class GlobalKioskViewModel(app: Application) : AndroidViewModel(app) {
         awaitClose { cm.unregisterNetworkCallback(cb) }
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), currentInternetAvailable())
 
-    @Volatile private var loadInFlight = false
+    private data class RosterScope(val ownerId: String?, val day: String)
+
+    private fun currentScope() = RosterScope(
+        SupabaseClient.client.auth.currentUserOrNull()?.id,
+        KioskAttendanceDataSource.singaporeDateIso(),
+    )
+
+    private var rosterScope = currentScope()
+    private var refresh = KioskRefresh()
+    private var loadInFlight = false
+
+    private fun reloadIfScopeChanged(): Boolean {
+        if (rosterScope == currentScope()) return false
+        loadEntries()
+        return true
+    }
+
+    private val pinOperations = KioskPinOperations(
+        storedPin = { storedPin },
+        deviceSalt = {
+            Secure.getString(getApplication<Application>().contentResolver, Secure.ANDROID_ID)
+                ?: "tava-kiosk-fallback"
+        },
+        readLockout = {
+            KioskLockoutState(
+                failedAttempts = prefs.getInt("failed_attempts", 0),
+                lockoutStage = prefs.getInt("lockout_stage", 0),
+                lockedUntilMillis = prefs.getLong("locked_until", 0L),
+            ).also { _lockedUntil.value = it.lockedUntilMillis }
+        },
+        persistLockout = ::persistLockoutState,
+    )
 
     init {
-        prefs.edit().putBoolean("locked", _isLocked.value).apply()
+        prefs.edit { putBoolean("locked", _isLocked.value) }
         loadEntries()
     }
 
@@ -110,6 +148,7 @@ class GlobalKioskViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun refreshSilent() {
+        if (reloadIfScopeChanged()) return
         if (shouldSkipKioskSilentRefresh(
                 pendingIds = _pendingIds.value,
                 isShowingPin = _showPinUnlock.value,
@@ -120,8 +159,20 @@ class GlobalKioskViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     private fun startLoad(silent: Boolean) {
-        if (silent && loadInFlight) return
+        val nextScope = currentScope()
+        if (nextScope != rosterScope) {
+            if (nextScope.ownerId != rosterScope.ownerId) relockConfiguredKiosk()
+            cardActions.dismiss()
+            rosterScope = nextScope
+            loadInFlight = false
+            _entries.value = emptyList()
+            _pendingIds.value = emptySet()
+            _hasLoadedSuccessfully.value = false
+        }
+        if (loadInFlight) return
         loadInFlight = true
+        refresh = KioskRefresh()
+        val scope = rosterScope
         viewModelScope.launch {
             try {
                 val hasEntries = _entries.value.isNotEmpty()
@@ -129,15 +180,20 @@ class GlobalKioskViewModel(app: Application) : AndroidViewModel(app) {
                     _isLoading.value = true
                 }
                 if (!silent) _loadError.value = null
-                val pendingAtStart = _pendingIds.value
                 val startMs = System.currentTimeMillis()
-                runCatching { AttendanceService.fetchKioskEntries() }
+                val result = runCatching {
+                    checkNotNull(scope.ownerId)
+                    AttendanceService.fetchKioskEntries()
+                }
+                if (scope !== rosterScope || reloadIfScopeChanged()) return@launch
+                result
                     .onSuccess { fetched ->
-                        _entries.value = mergeKioskEntriesPreservingPending(
+                        _entries.value = refresh.merge(
                             local = _entries.value,
                             remote = fetched,
-                            pendingIds = pendingAtStart + _pendingIds.value,
+                            pendingIds = _pendingIds.value,
                         )
+                        cardActions.rosterChanged(_entries.value)
                         _hasLoadedSuccessfully.value = true
                         _loadError.value = null
                         Analytics.track(AnalyticsEventType.OPS, "kiosk_load", buildJsonObject {
@@ -158,8 +214,11 @@ class GlobalKioskViewModel(app: Application) : AndroidViewModel(app) {
                         }
                     }
             } finally {
-                _isLoading.value = false
-                loadInFlight = false
+                if (scope === rosterScope) {
+                    _isLoading.value = false
+                    loadInFlight = false
+                    if (refresh.needsReload) startLoad(silent = true)
+                }
             }
         }
     }
@@ -174,66 +233,53 @@ class GlobalKioskViewModel(app: Application) : AndroidViewModel(app) {
 
     fun clearSnackbar() { _snackbarMessage.value = null }
 
-    fun onCardTap(entry: KioskEntry) {
-        when {
-            entry.status == null ->
-                handleAction(entry, KioskAction.SignIn)
-            isAdminMode.value && entry.status != AttendanceStatus.present ->
-                handleAction(entry, KioskAction.MarkPresent)
-        }
+    fun handleAction(entry: KioskEntry, action: KioskAction) {
+        if (action == KioskAction.MarkPresent &&
+            (reloadIfScopeChanged() || entry.studentId in _pendingIds.value || entry !in _entries.value)
+        ) return
+        cardActions.request(entry, action, hasAdminAuthorization())
     }
 
-    fun handleAction(entry: KioskEntry, action: KioskAction) {
+    internal fun dismissChange(change: OnTimeChange) = cardActions.dismiss(change)
+
+    internal fun confirmChange(change: OnTimeChange) {
+        if (reloadIfScopeChanged()) return
+        cardActions.confirm(change, hasAdminAuthorization(), _entries.value, _pendingIds.value)
+    }
+
+    private fun submitAction(entry: KioskEntry, action: KioskAction) {
         // UI visibility is not an authorization boundary. Keep this guard at the mutation
         // entry point so stale Compose state or a future caller cannot run admin overrides
         // while the kiosk is locked.
         if (!isKioskActionAuthorized(action, hasAdminAuthorization())) return
-        if (entry.studentId in _pendingIds.value) return
-        _pendingIds.value = _pendingIds.value + entry.studentId
-
-        // SP-06: apply optimistic UI update before the suspend call, then
-        // surface any error via snackbarMessage on failure.
+        val scope = rosterScope
         viewModelScope.launch {
-            runCatching {
-                when (action) {
-                    KioskAction.SignIn -> performSignIn(entry)
-                    KioskAction.MarkPresent -> {
-                        AttendanceService.markKioskAttendance(entry, AttendanceStatus.present)
-                        updateEntry(entry.studentId, AttendanceStatus.present, absenceInformed = null)
-                    }
-                    KioskAction.MarkLate -> {
-                        AttendanceService.markKioskAttendance(entry, AttendanceStatus.late)
-                        updateEntry(entry.studentId, AttendanceStatus.late, absenceInformed = null)
-                    }
-                    KioskAction.MarkAbsentInformed -> {
-                        AttendanceService.markKioskAttendance(
-                            entry, AttendanceStatus.absent, absenceInformed = true
-                        )
-                        updateEntry(entry.studentId, AttendanceStatus.absent, absenceInformed = true)
-                    }
-                    KioskAction.MarkAbsentNoNotice -> {
-                        AttendanceService.markKioskAttendance(
-                            entry, AttendanceStatus.absent, absenceInformed = false
-                        )
-                        updateEntry(entry.studentId, AttendanceStatus.absent, absenceInformed = false)
-                    }
-                    KioskAction.Clear -> {
-                        AttendanceService.clearKioskAttendance(entry)
-                        updateEntry(entry.studentId, null, absenceInformed = null)
-                    }
-                }
-            }.onFailure { e ->
+            if (scope !== rosterScope) return@launch
+            runCatching { save(entry, action) }.onFailure { e ->
+                if (scope !== rosterScope) return@onFailure
                 SafeLog.error("GlobalKioskVM", "kiosk action failed", e)
                 _snackbarMessage.value = "Sign-in failed. Please ask a staff member for help."
             }
-            _pendingIds.value = _pendingIds.value - entry.studentId
         }
     }
 
-    private suspend fun performSignIn(entry: KioskEntry): AttendanceStatus {
-        val status = AttendanceService.markKioskSignIn(entry)
-        updateEntry(entry.studentId, status)
-        return status
+    private suspend fun save(entry: KioskEntry, action: KioskAction): AttendanceStatus? {
+        if (reloadIfScopeChanged() || entry !in _entries.value || entry.studentId in _pendingIds.value) return null
+        if (!isKioskActionAuthorized(action, hasAdminAuthorization())) return null
+        val scope = rosterScope
+        _pendingIds.value += entry.studentId
+        var saved: KioskEntry? = null
+        try {
+            saved = AttendanceService.applyKioskAttendance(checkNotNull(scope.ownerId), entry, action)
+        } finally {
+            if (scope === rosterScope && !reloadIfScopeChanged()) {
+                _entries.value = refresh.finishSave(_entries.value, entry.studentId, saved)
+                _pendingIds.value -= entry.studentId
+                cardActions.rosterChanged(_entries.value)
+                if (refresh.needsReload && !loadInFlight) startLoad(silent = true)
+            }
+        }
+        return if (scope === rosterScope) saved.status else null
     }
 
     /**
@@ -242,23 +288,20 @@ class GlobalKioskViewModel(app: Application) : AndroidViewModel(app) {
      * shown in the scanner. Mirrors iOS handleScannedPayload.
      */
     suspend fun handleScannedPayload(payload: String): String {
+        if (reloadIfScopeChanged()) return "Sign-in list refreshing — please try again"
         val id = AttendanceService.studentIdFromQrPayload(payload)
             ?: return "Not a student QR code"
         val entry = _entries.value.firstOrNull { it.studentId.lowercase() == id }
             ?: return "Student not found for today's classes"
+        entry.closedMessage?.let { return it }
         if (entry.studentId in _pendingIds.value) return "Sign-in already in progress"
         return when (entry.status) {
             null -> {
-                _pendingIds.value = _pendingIds.value + entry.studentId
-                try {
-                    val status = runCatching { performSignIn(entry) }.getOrNull()
-                    if (status != null) {
-                        "${entry.fullName} — ${if (status == AttendanceStatus.late) "Late" else "On Time"}"
-                    } else {
-                        "Sign-in failed — please try again"
-                    }
-                } finally {
-                    _pendingIds.value = _pendingIds.value - entry.studentId
+                val status = runCatching { save(entry, KioskAction.SignIn) }.getOrNull()
+                if (status != null) {
+                    "${entry.fullName} — ${if (status == AttendanceStatus.late) "Late" else "On Time"}"
+                } else {
+                    "Sign-in failed — please try again"
                 }
             }
             AttendanceStatus.absent -> {
@@ -273,128 +316,55 @@ class GlobalKioskViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    private fun updateEntry(
-        studentId: String,
-        status: AttendanceStatus?,
-        absenceInformed: Boolean? = null
-    ) {
-        _entries.value = _entries.value.map { e ->
-            if (e.studentId == studentId) e.copy(
-                status = status,
-                markedAt = status?.let { java.time.Instant.now().toString() },
-                absenceInformed = if (status == AttendanceStatus.absent) absenceInformed else null,
-            )
-            else e
+    internal suspend fun changePin(pin: String?): Boolean = try {
+        pinOperations.changePin(pin, canChange = { _showSettings.value && hasAdminAuthorization() }) { hash ->
+            prefs.edit {
+                if (hash == null) {
+                    remove("pin")
+                    putBoolean("locked", false)
+                } else {
+                    putString("pin", hash)
+                }
+            }
         }
+    } catch (e: CancellationException) {
+        throw e
+    } catch (_: Exception) {
+        false
     }
 
-    // -----------------------------------------------------------------------
-    // PIN management  (SEC-01 + SEC-02)
-    // -----------------------------------------------------------------------
-
-    private val deviceSalt: String
-        get() = Secure.getString(getApplication<Application>().contentResolver, Secure.ANDROID_ID)
-            ?: "tava-kiosk-fallback"
-
-    /** Set the PIN. Always stores a v2: PBKDF2 hash going forward. */
-    fun setPin(pin: String) {
-        if (!hasAdminAuthorization()) return
-        prefs.edit().putString("pin", hashPinPbkdf2(pin, deviceSalt)).apply()
-    }
-
-    fun clearPin() {
-        if (!hasAdminAuthorization()) return
-        prefs.edit().remove("pin").putBoolean("locked", false).apply()
-        _isLocked.value = false
-        _isAdminUnlocked.value = true
-        // Clear any lockout state when the PIN is removed.
-        persistLockoutState(KioskLockoutState())
-    }
-
-    /** MAINT-10: update both SharedPreferences and the backing StateFlow. */
     fun lockKiosk() {
         if (storedPin.isEmpty()) return
-        prefs.edit().putBoolean("locked", true).apply()
-        _isLocked.value = true
-        _isAdminUnlocked.value = false
-        _showSettings.value = false
+        relockConfiguredKiosk()
         Analytics.track(AnalyticsEventType.OPS, "admin_lock")
     }
 
     /** Revokes process-local admin authorization whenever the app leaves the foreground. */
     fun relockConfiguredKiosk() {
-        if (storedPin.isEmpty()) return
-        // Revoke authorization before publishing the lock-state transition.
-        _isAdminUnlocked.value = false
-        _isLocked.value = true
+        cardActions.dismiss()
+        pinOperations.invalidate()
         _showSettings.value = false
         _showPinUnlock.value = false
-        prefs.edit().putBoolean("locked", true).apply()
+        if (storedPin.isEmpty()) return
+        _isAdminUnlocked.value = false
+        _isLocked.value = true
+        prefs.edit { putBoolean("locked", true) }
     }
 
-    /**
-     * SEC-01: verify the entered PIN against the stored hash.
-     *
-     * Migration path:
-     *  - No stored PIN → always false (nothing to verify against).
-     *  - Stored value starts with "v2:" → compare against new PBKDF2 hash.
-     *  - Stored value starts with "v1:" (legacy single-round SHA-256) →
-     *      verify with old method; on success re-hash with PBKDF2 and re-store.
-     *  - Stored value has no recognised prefix (pre-hashing plaintext) →
-     *      treat as legacy plaintext comparison; on success re-hash and re-store.
-     *
-     * SEC-02: lockout checking, PIN verification, and failure recording happen
-     *         under one lock. Callers cannot bypass throttling by invoking PIN
-     *         verification directly or forgetting a separate failure callback.
-     *
-     * Returns a structured result so the UI renders the state produced by this
-     * exact attempt rather than a stale Compose snapshot.
-     */
-    internal fun tryUnlock(pin: String): KioskUnlockResult = synchronized(kioskPinAttemptLock) {
-        val nowMillis = System.currentTimeMillis()
-        val currentState = KioskLockoutState(
-            failedAttempts = prefs.getInt("failed_attempts", 0),
-            lockoutStage = prefs.getInt("lockout_stage", 0),
-            lockedUntilMillis = prefs.getLong("locked_until", 0L),
-        )
-        _failedAttempts.value = currentState.failedAttempts
-        _lockedUntil.value = currentState.lockedUntilMillis
-        if (isKioskUnlockBlocked(currentState, nowMillis)) {
-            return@synchronized KioskUnlockResult.LockedOut(currentState.lockedUntilMillis)
-        }
-
-        val stored = storedPin
-        if (stored.isEmpty()) return@synchronized KioskUnlockResult.NotConfigured
-
-        val matches: Boolean = when {
-            stored.startsWith("v2:") -> {
-                // Current PBKDF2 scheme.
-                secureEquals(hashPinPbkdf2(pin, deviceSalt), stored)
+    internal suspend fun tryUnlock(pin: String): KioskUnlockResult = try {
+        pinOperations.tryUnlock(pin, canUnlock = { _showPinUnlock.value && hasCurrentOwner() }) { upgrade ->
+            prefs.edit {
+                putBoolean("locked", false)
+                if (upgrade != null) putString("pin", upgrade)
             }
-            stored.startsWith("v1:") -> {
-                // Legacy single-round SHA-256.
-                secureEquals(hashPinLegacy(pin, deviceSalt), stored)
-            }
-            else -> {
-                // Very old plaintext PIN (pre-hashing era) — compare directly.
-                secureEquals(pin, stored)
-            }
-        }
-
-        val (nextState, result) = transitionKioskUnlockState(currentState, matches, nowMillis)
-        persistLockoutState(nextState)
-
-        if (result == KioskUnlockResult.Unlocked) {
-            // Re-hash with PBKDF2 if the stored value used an older scheme.
-            if (!stored.startsWith("v2:")) {
-                prefs.edit().putString("pin", hashPinPbkdf2(pin, deviceSalt)).apply()
-            }
-            prefs.edit().putBoolean("locked", false).apply()
             _isLocked.value = false
             _isAdminUnlocked.value = true
             Analytics.track(AnalyticsEventType.OPS, "admin_unlock")
         }
-        result
+    } catch (e: CancellationException) {
+        throw e
+    } catch (_: Exception) {
+        KioskUnlockResult.Unavailable
     }
 
     private fun persistLockoutState(state: KioskLockoutState) {
@@ -405,23 +375,31 @@ class GlobalKioskViewModel(app: Application) : AndroidViewModel(app) {
                 .putLong("locked_until", state.lockedUntilMillis)
                 .commit()
         ) { "Could not persist kiosk PIN lockout state" }
-        _failedAttempts.value = state.failedAttempts
         _lockedUntil.value = state.lockedUntilMillis
     }
 
+    private fun hasCurrentOwner() = rosterScope.ownerId != null &&
+        rosterScope.ownerId == SupabaseClient.client.auth.currentUserOrNull()?.id
+
     private fun hasAdminAuthorization(): Boolean =
-        !_isLocked.value && (storedPin.isEmpty() || _isAdminUnlocked.value)
+        hasCurrentOwner() && !_isLocked.value && (storedPin.isEmpty() || _isAdminUnlocked.value)
 
     fun performAdminAction(action: () -> Unit) {
         if (hasAdminAuthorization()) action()
     }
 
     fun showPinUnlockDialog() {
-        if (storedPin.isNotEmpty() && !hasAdminAuthorization()) _showPinUnlock.value = true
+        if (hasCurrentOwner() && storedPin.isNotEmpty() && !hasAdminAuthorization()) _showPinUnlock.value = true
     }
-    fun hidePinUnlockDialog() { _showPinUnlock.value = false }
+    fun hidePinUnlockDialog() {
+        pinOperations.invalidate()
+        _showPinUnlock.value = false
+    }
     fun showSettingsDialog() {
         if (hasAdminAuthorization()) _showSettings.value = true
     }
-    fun hideSettingsDialog() { _showSettings.value = false }
+    fun hideSettingsDialog() {
+        pinOperations.invalidate()
+        _showSettings.value = false
+    }
 }

@@ -19,8 +19,7 @@ import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.example.tavattendance.core.TrackScreen
-import com.example.tavattendance.core.asUserMessage
-import com.example.tavattendance.core.rememberSnackbarError
+import com.example.tavattendance.core.PdpaText
 import com.example.tavattendance.core.SupabaseClient
 import com.example.tavattendance.data.models.AttendanceHistoryRecord
 import com.example.tavattendance.data.models.AttendanceStatus
@@ -45,12 +44,12 @@ internal fun MessagesTabContent(
     messages: List<ParentMessage>,
     isLoading: Boolean,
     error: String?,
-    isSending: Boolean,
+    draft: MessageDraft,
     onRetry: () -> Unit,
-    onSend: (subject: String?, body: String, clear: () -> Unit) -> Unit
+    onDiscard: () -> Unit,
+    onSend: () -> Unit
 ) {
-    var subject by remember { mutableStateOf("") }
-    var body by remember { mutableStateOf("") }
+    val isSending = draft.send.busy
     val listState = rememberLazyListState()
 
     LaunchedEffect(messages.size) {
@@ -116,9 +115,22 @@ internal fun MessagesTabContent(
         }
 
         Spacer(Modifier.height(8.dp))
+        draft.send.error?.let {
+            val guidance = if (draft.send.needsRefresh || error != null) it
+                else "If the message is already here, discard the draft. Otherwise tap Send again."
+            Text(guidance, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
+            Row {
+                TextButton(onClick = onRetry, enabled = !isLoading) { Text("Refresh messages") }
+                TextButton(onClick = onDiscard) { Text("Discard draft") }
+            }
+        }
+        if (draft.hasIdentifier) {
+            Text(PdpaText.NRIC_WARNING, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
+        }
         OutlinedTextField(
-            value = subject,
-            onValueChange = { subject = it },
+            enabled = !isSending,
+            value = draft.subject,
+            onValueChange = { draft.subject = it },
             label = { Text("Subject (optional)") },
             modifier = Modifier.fillMaxWidth(),
             singleLine = true
@@ -126,8 +138,9 @@ internal fun MessagesTabContent(
         Spacer(Modifier.height(8.dp))
         Row(verticalAlignment = Alignment.Bottom) {
             OutlinedTextField(
-                value = body,
-                onValueChange = { body = it },
+                enabled = !isSending,
+                value = draft.body,
+                onValueChange = { draft.body = it },
                 label = { Text("Message") },
                 modifier = Modifier.weight(1f),
                 minLines = 1,
@@ -135,13 +148,9 @@ internal fun MessagesTabContent(
             )
             Spacer(Modifier.width(8.dp))
             Button(
-                onClick = {
-                    onSend(subject, body) {
-                        subject = ""
-                        body = ""
-                    }
-                },
-                enabled = !isSending && body.isNotBlank()
+                onClick = onSend,
+                enabled = !isSending && !draft.send.needsRefresh && draft.body.isNotBlank() && !draft.hasIdentifier &&
+                    (draft.send.error == null || (!isLoading && error == null))
             ) {
                 if (isSending) CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp)
                 else Text("Send")

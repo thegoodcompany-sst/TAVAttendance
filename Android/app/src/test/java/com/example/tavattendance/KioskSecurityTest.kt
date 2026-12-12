@@ -1,6 +1,6 @@
 package com.example.tavattendance
 
-import com.example.tavattendance.screens.kiosk.KioskAction
+import com.example.tavattendance.data.models.KioskAction
 import com.example.tavattendance.screens.kiosk.KioskLockoutState
 import com.example.tavattendance.screens.kiosk.KioskUnlockResult
 import com.example.tavattendance.screens.kiosk.StoredKioskPinDisposition

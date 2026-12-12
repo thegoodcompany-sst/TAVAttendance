@@ -18,6 +18,8 @@ import com.example.tavattendance.core.asUserMessage
 import com.example.tavattendance.core.rememberSnackbarError
 import com.example.tavattendance.data.models.Profile
 import com.example.tavattendance.data.service.AttendanceService
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
@@ -52,9 +54,11 @@ class TutorAssignmentViewModel(app: Application) : AndroidViewModel(app) {
             _isLoading.value = true
             _loadError.value = null
             runCatching {
-                val tutors = AttendanceService.fetchTutors()
-                val assignments = AttendanceService.fetchTutorAssignments(classId)
-                tutors to assignments.map { it.tutorId }.toSet()
+                coroutineScope {
+                    val tutors = async { AttendanceService.fetchTutors() }
+                    val assignments = AttendanceService.fetchTutorAssignments(classId)
+                    tutors.await() to assignments.mapTo(mutableSetOf()) { it.tutorId }
+                }
             }.onSuccess { (tutors, ids) ->
                 _tutors.value = tutors
                 _assignedIds.value = ids

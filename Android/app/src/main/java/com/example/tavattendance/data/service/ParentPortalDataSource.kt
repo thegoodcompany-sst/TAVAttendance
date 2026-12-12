@@ -2,33 +2,17 @@ package com.example.tavattendance.data.service
 
 import com.example.tavattendance.core.SupabaseClient
 import com.example.tavattendance.data.models.*
-import com.example.tavattendance.data.store.PendingAttendanceRecord
-import com.example.tavattendance.data.store.pendingRecordsBelongToOwner
-import io.github.jan.supabase.auth.auth
 import io.github.jan.supabase.postgrest.from
 import io.github.jan.supabase.postgrest.postgrest
 import io.github.jan.supabase.postgrest.query.Columns
 import io.github.jan.supabase.postgrest.query.Order
 import io.github.jan.supabase.postgrest.rpc
-import io.github.jan.supabase.storage.storage
-import kotlinx.coroutines.async
-import kotlinx.coroutines.awaitAll
-import kotlinx.coroutines.coroutineScope
-import kotlinx.serialization.SerialName
-import kotlinx.serialization.Serializable
-import kotlinx.serialization.json.Json
-import kotlinx.serialization.json.JsonNull
-import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
-import kotlinx.serialization.json.encodeToJsonElement
-import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.put
-import java.text.SimpleDateFormat
-import java.util.*
-import kotlin.time.Duration.Companion.seconds
 
 internal object ParentPortalDataSource {
     private val db get() = SupabaseClient.client
+    private val resultColumns = Columns.type<ResultSlip>()
 
     suspend fun fetchParentAttendanceHistory(
         studentId: String,
@@ -46,11 +30,11 @@ internal object ParentPortalDataSource {
     suspend fun fetchResultSlips(studentId: String): List<ResultSlip> =
         db.postgrest.rpc("get_parent_result_slips", buildJsonObject {
             put("p_student_id", studentId)
-        }).decodeList()
+        }) { select(resultColumns) }.decodeList()
 
     /** Staff retain their RLS-scoped base-table view. */
     suspend fun fetchStaffResultSlips(studentId: String): List<ResultSlip> =
-        db.from("result_slips").select {
+        db.from("result_slips").select(resultColumns) {
             filter { eq("student_id", studentId) }
             order("uploaded_at", Order.DESCENDING)
         }.decodeList()

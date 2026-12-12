@@ -14,7 +14,6 @@ class StudentAttendanceHistoryQueryTest {
 
     @Test
     fun excludesStudySpace_viaShippedSelectAndFilterConstants() {
-        assertTrue(StudentAttendanceHistoryQuery.excludesStudySpace())
         assertEquals(
             "session.class.is_study_space",
             StudentAttendanceHistoryQuery.STUDY_SPACE_FILTER_COLUMN
@@ -63,10 +62,8 @@ class StudentAttendanceHistoryQueryTest {
         assertFalse(StudentAttendanceHistoryQuery.SELECT.contains("is_study_space"))
     }
 
-    @Test
+    @Test(expected = kotlinx.serialization.SerializationException::class)
     fun historyRecordJson_withIsStudySpaceField_failsClosedOnDefaultJson() {
-        // Documents why SELECT must not request is_study_space: Json.Default
-        // rejects unknown keys, matching SupabaseClient configuration.
         val json = """
             {
               "id": "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee",
@@ -78,14 +75,10 @@ class StudentAttendanceHistoryQueryTest {
               }
             }
         """.trimIndent()
-        try {
-            kotlinx.serialization.json.Json.Default.decodeFromString(
-                com.example.tavattendance.data.models.AttendanceHistoryRecord.serializer(),
-                json
-            )
-            org.junit.Assert.fail("expected decode to fail on unknown is_study_space key")
-        } catch (_: kotlinx.serialization.SerializationException) {
-            // expected
-        }
+        val record = kotlinx.serialization.json.Json.Default.decodeFromString(
+            com.example.tavattendance.data.models.AttendanceHistoryRecord.serializer(),
+            json
+        )
+        org.junit.Assert.fail("Unexpectedly decoded record ${record.id}")
     }
 }

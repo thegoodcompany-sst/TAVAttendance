@@ -2,18 +2,17 @@ package com.example.tavattendance.data.service
 
 import com.example.tavattendance.core.SupabaseClient
 import com.example.tavattendance.data.models.*
+import com.example.tavattendance.data.store.PendingAttendanceOwnership
 import com.example.tavattendance.data.store.PendingAttendanceRecord
 import com.example.tavattendance.data.store.pendingRecordsBelongToOwner
+import io.github.jan.supabase.SupabaseClient as Supabase
 import io.github.jan.supabase.auth.auth
+import io.github.jan.supabase.postgrest.Postgrest
 import io.github.jan.supabase.postgrest.from
 import io.github.jan.supabase.postgrest.postgrest
 import io.github.jan.supabase.postgrest.query.Columns
 import io.github.jan.supabase.postgrest.query.Order
 import io.github.jan.supabase.postgrest.rpc
-import io.github.jan.supabase.storage.storage
-import kotlinx.coroutines.async
-import kotlinx.coroutines.awaitAll
-import kotlinx.coroutines.coroutineScope
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.Transient
@@ -26,9 +25,7 @@ import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.encodeToJsonElement
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.put
-import java.text.SimpleDateFormat
-import java.util.*
-import kotlin.time.Duration.Companion.seconds
+import java.util.UUID
 
 /**
  * Offline sync envelope. [absenceInformed] is omitted from JSON when null
@@ -79,11 +76,14 @@ internal fun parseSyncAttendanceCounts(result: Map<String, Int>): SyncAttendance
         skippedConflict = result["skipped_conflict"] ?: 0,
     )
 
+internal enum class SessionEndResult { ENDED, PENDING, UNAVAILABLE }
+
 internal object SessionAttendanceDataSource {
     private val db get() = SupabaseClient.client
+    private val sessionColumns = Columns.type<Session>()
 
     suspend fun fetchSessions(classId: String): List<Session> =
-        db.from("sessions").select {
+        db.from("sessions").select(sessionColumns) {
             filter { eq("class_id", classId) }
             order("session_date", Order.DESCENDING)
         }.decodeList<Session>()
@@ -91,10 +91,7 @@ internal object SessionAttendanceDataSource {
     suspend fun getOrCreateTodaySession(classId: String): Session =
         db.postgrest.rpc("get_or_create_today_session", buildJsonObject {
             put("p_class_id", classId)
-        }).decodeSingle<Session>()
-
-    suspend fun fetchClass(id: String): TAVClass? =
-        ClassStudentDataSource.fetchMyClasses().firstOrNull { it.id == id }
+        }) { select(sessionColumns) }.decodeSingle<Session>()
 
     suspend fun startSession(id: String) {
         db.postgrest.rpc("set_session_lifecycle", buildJsonObject {
@@ -103,11 +100,30 @@ internal object SessionAttendanceDataSource {
         })
     }
 
-    suspend fun endSession(id: String) {
-        db.postgrest.rpc("set_session_lifecycle", buildJsonObject {
+    suspend fun endSession(
+        id: String,
+        owner: PendingAttendanceOwnership.Token?,
+        readPending: (PendingAttendanceOwnership.Token) -> List<PendingAttendanceRecord>?,
+        client: Supabase = db,
+    ): SessionEndResult {
+        val session = client.auth.currentSessionOrNull()
+        if (owner == null || !owner.isCurrent() ||
+            session?.user?.id?.equals(owner.userId, ignoreCase = true) != true
+        ) return SessionEndResult.UNAVAILABLE
+
+        val pending = readPending(owner) ?: return SessionEndResult.UNAVAILABLE
+        if (!pendingRecordsBelongToOwner(pending, owner.userId)) return SessionEndResult.UNAVAILABLE
+        if (pending.any { it.sessionId.equals(id, ignoreCase = true) }) return SessionEndResult.PENDING
+
+        // Keep the checked actor even if Supabase's shared auth changes while sending.
+        owner.ensureActive()
+        val postgrest = Postgrest.create(client, Postgrest.createConfig { jwtToken = session.accessToken })
+        postgrest.rpc("set_session_lifecycle", buildJsonObject {
             put("p_session_id", id)
             put("p_action", "end")
         })
+        owner.ensureActive()
+        return SessionEndResult.ENDED
     }
 
     suspend fun createRetrospectiveSession(
@@ -136,13 +152,8 @@ internal object SessionAttendanceDataSource {
         put("sub_tutor_id", subTutorId?.let(::JsonPrimitive) ?: JsonNull)
     }).decodeSingle<Session>()
 
-    suspend fun fetchSessionNotes(id: String): String? =
-        db.from("sessions").select {
-            filter { eq("id", id) }
-        }.decodeList<Session>().firstOrNull()?.notes
-
     suspend fun fetchSession(id: String): Session? =
-        db.from("sessions").select {
+        db.from("sessions").select(sessionColumns) {
             filter { eq("id", id) }
         }.decodeList<Session>().firstOrNull()
 
@@ -228,14 +239,24 @@ internal object SessionAttendanceDataSource {
                 limit(limit.toLong())
             }.decodeList<AttendanceHistoryRecord>()
 
-    /** synced, skipped (newer server record won), blocked_ended_session, skipped_conflict. */
+    suspend fun syncPending(records: List<PendingAttendanceRecord>): SyncAttendanceCounts =
+        AttendanceReplay(db, records).send()
+}
 
-    suspend fun syncPending(records: List<PendingAttendanceRecord>): SyncAttendanceCounts {
-        val currentUserId = db.auth.currentUserOrNull()?.id
+internal class AttendanceReplay(db: Supabase, records: List<PendingAttendanceRecord>) {
+    private val replay: Postgrest
+    private val paramsJson: JsonObject
+
+    init {
+        val session = db.auth.currentSessionOrNull()
+        val owner = session?.user?.id
             ?: throw SecurityException("Cannot sync attendance without an authenticated user")
-        if (!pendingRecordsBelongToOwner(records, currentUserId)) {
+        if (!pendingRecordsBelongToOwner(records, owner)) {
             throw SecurityException("Pending attendance belongs to a different account")
         }
+        // Shared PostgREST resolves Auth again at send time. Keep the checked bearer
+        // and the encoded records together. Expiry leaves this batch queued for retry.
+        replay = Postgrest.create(db, Postgrest.createConfig { jwtToken = session.accessToken })
         val payload = records.map { r ->
             SyncAttendancePayload(
                 sessionId = r.sessionId,
@@ -249,10 +270,13 @@ internal object SessionAttendanceDataSource {
                 didObserveRow = r.didObserveRow,
             )
         }
-        val paramsJson = buildJsonObject {
+        paramsJson = buildJsonObject {
             put("records", JsonArray(payload.map(::encodeSyncAttendanceRecord)))
         }
-        val result = db.postgrest.rpc("sync_attendance", paramsJson).decodeAs<Map<String, Int>>()
+    }
+
+    suspend fun send(): SyncAttendanceCounts {
+        val result = replay.rpc("sync_attendance", paramsJson).decodeAs<Map<String, Int>>()
         return parseSyncAttendanceCounts(result)
     }
 }

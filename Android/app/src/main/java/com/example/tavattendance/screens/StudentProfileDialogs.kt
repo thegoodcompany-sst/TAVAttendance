@@ -1,7 +1,8 @@
 package com.example.tavattendance.screens
 
 import android.app.Application
-import androidx.compose.foundation.background
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -19,8 +20,6 @@ import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.example.tavattendance.core.TrackScreen
-import com.example.tavattendance.core.asUserMessage
-import com.example.tavattendance.core.rememberSnackbarError
 import com.example.tavattendance.core.SupabaseClient
 import com.example.tavattendance.data.models.AttendanceHistoryRecord
 import com.example.tavattendance.data.models.AttendanceStatus
@@ -42,28 +41,26 @@ import java.util.*
 
 @Composable
 internal fun AddResultDialog(
-    isSubmitting: Boolean,
+    draft: ResultDraft,
+    onCheck: () -> Unit,
     onDismiss: () -> Unit,
     onSubmit: (examName: String, examDate: String, subject: String, score: Double, maxScore: Double) -> Unit
 ) {
-    var subject by remember { mutableStateOf(ResultSubject.MATH) }
-    var examName by remember { mutableStateOf("") }
-    var examDate by remember { mutableStateOf(LocalDate.now().toString()) }
-    var scoreText by remember { mutableStateOf("") }
-    var maxScoreText by remember { mutableStateOf("") }
+    val isSubmitting = draft.save.busy
     var localError by remember { mutableStateOf<String?>(null) }
 
     AlertDialog(
         onDismissRequest = { if (!isSubmitting) onDismiss() },
         title = { Text("Add Result Slip") },
         text = {
-            Column {
+            Column(Modifier.verticalScroll(rememberScrollState())) {
                 Text("Subject", style = MaterialTheme.typography.labelMedium)
                 Row {
                     ResultSubject.entries.forEach { s ->
                         FilterChip(
-                            selected = subject == s,
-                            onClick = { subject = s },
+                            enabled = !isSubmitting,
+                            selected = draft.subject == s,
+                            onClick = { draft.subject = s },
                             label = { Text(s.raw) },
                             modifier = Modifier.padding(end = 8.dp)
                         )
@@ -71,16 +68,18 @@ internal fun AddResultDialog(
                 }
                 Spacer(Modifier.height(8.dp))
                 OutlinedTextField(
-                    value = examName,
-                    onValueChange = { examName = it },
+                    value = draft.examName,
+                    enabled = !isSubmitting,
+                    onValueChange = { draft.examName = it },
                     label = { Text("Exam name") },
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth()
                 )
                 Spacer(Modifier.height(8.dp))
                 OutlinedTextField(
-                    value = examDate,
-                    onValueChange = { examDate = it },
+                    value = draft.examDate,
+                    enabled = !isSubmitting,
+                    onValueChange = { draft.examDate = it },
                     label = { Text("Exam date (yyyy-MM-dd)") },
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth()
@@ -88,8 +87,9 @@ internal fun AddResultDialog(
                 Spacer(Modifier.height(8.dp))
                 Row {
                     OutlinedTextField(
-                        value = scoreText,
-                        onValueChange = { scoreText = it },
+                        value = draft.scoreText,
+                        enabled = !isSubmitting,
+                        onValueChange = { draft.scoreText = it },
                         label = { Text("Score") },
                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
                         singleLine = true,
@@ -97,13 +97,20 @@ internal fun AddResultDialog(
                     )
                     Spacer(Modifier.width(8.dp))
                     OutlinedTextField(
-                        value = maxScoreText,
-                        onValueChange = { maxScoreText = it },
+                        value = draft.maxScoreText,
+                        enabled = !isSubmitting,
+                        onValueChange = { draft.maxScoreText = it },
                         label = { Text("Max") },
                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
                         singleLine = true,
                         modifier = Modifier.weight(1f)
                     )
+                }
+                draft.save.error?.let {
+                    val guidance = if (draft.save.needsRefresh) it
+                        else "Save unconfirmed. If the slip is already listed, tap Cancel. Otherwise tap Save."
+                    Text(guidance, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
+                    TextButton(onClick = onCheck) { Text("Check slips") }
                 }
                 localError?.let {
                     Spacer(Modifier.height(8.dp))
@@ -113,17 +120,21 @@ internal fun AddResultDialog(
         },
         confirmButton = {
             TextButton(
-                enabled = !isSubmitting,
+                enabled = !isSubmitting && !draft.save.needsRefresh,
                 onClick = {
-                    val score = scoreText.toDoubleOrNull()
-                    val maxScore = maxScoreText.toDoubleOrNull()
-                    val failure = ResultSlipInputValidation.validate(examName, score, maxScore)
+                    val score = draft.scoreText.toDoubleOrNull()
+                    val maxScore = draft.maxScoreText.toDoubleOrNull()
+                    val failure = ResultSlipInputValidation.validate(draft.examName, score, maxScore)
                     if (failure != null) {
                         localError = failure.message
                         return@TextButton
                     }
+                    if (runCatching { LocalDate.parse(draft.examDate.trim()) }.isFailure) {
+                        localError = "Enter a valid exam date (yyyy-MM-dd)."
+                        return@TextButton
+                    }
                     localError = null
-                    onSubmit(examName.trim(), examDate.trim(), subject.raw, score!!, maxScore!!)
+                    onSubmit(draft.examName.trim(), draft.examDate.trim(), draft.subject.raw, score!!, maxScore!!)
                 }
             ) {
                 if (isSubmitting) CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp)

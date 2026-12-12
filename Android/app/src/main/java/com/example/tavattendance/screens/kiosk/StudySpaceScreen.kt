@@ -20,14 +20,6 @@ import com.example.tavattendance.data.models.Session
 import com.example.tavattendance.data.service.AttendanceService
 import kotlinx.coroutines.launch
 
-/**
- * Internal Study Space (drop-in room) attendance — migration 015.
- *
- * Present / Not Here only (no late/absent). Roster = ALL active students. This attendance is
- * internal reference ONLY and is EXCLUDED from every report, report card, and parent view
- * (see CLAUDE.md "Study Space tracking" invariant). Full-screen overlay shown from the kiosk
- * when the `study_space_tracking` flag is on.
- */
 @Composable
 fun StudySpaceScreen(onDismiss: () -> Unit) {
     TrackScreen("study_space")

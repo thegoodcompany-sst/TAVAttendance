@@ -2,105 +2,98 @@ package com.example.tavattendance.data.service
 
 import com.example.tavattendance.core.SupabaseClient
 import com.example.tavattendance.data.models.*
+import io.github.jan.supabase.SupabaseClient as Supabase
+import io.github.jan.supabase.auth.auth
+import io.github.jan.supabase.postgrest.Postgrest
 import io.github.jan.supabase.postgrest.postgrest
 import io.github.jan.supabase.postgrest.rpc
-import kotlinx.coroutines.async
-import kotlinx.coroutines.awaitAll
-import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import kotlinx.serialization.builtins.ListSerializer
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.addJsonObject
+import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
-import java.text.SimpleDateFormat
+import kotlinx.serialization.json.putJsonArray
+import java.time.LocalTime
+import java.time.OffsetDateTime
+import java.time.format.DateTimeFormatter
 import java.util.*
 
 internal object KioskAttendanceDataSource {
     private val db get() = SupabaseClient.client
     internal val SINGAPORE_TIME_ZONE: TimeZone = TimeZone.getTimeZone("Asia/Singapore")
+    private val calendarDate = DateTimeFormatter.ISO_LOCAL_DATE.withZone(SINGAPORE_TIME_ZONE.toZoneId())
 
-    suspend fun fetchKioskEntries(): List<KioskEntry> {
-        // Day-aware: only create/show sessions for classes scheduled today, so opening the
-        // kiosk on a non-tuition day doesn't spin up phantom sessions. Supports multiple
-        // classes on the same day (e.g. Thu English + Thu Reading).
-        val todayWeekday = weekdayName(Date())
-        val testMode = FeatureFlags.isEnabled(FeatureFlags.TEST_MODE)
-        val classes = ClassStudentDataSource.fetchMyClasses().filter {
-            shouldShowKioskClass(
-                canOperateTodaySession = it.canOperateTodaySession,
-                meetsToday = classMeetsToday(it, todayWeekday),
-                testMode = testMode,
-            )
-        }
-        val classMap = classes.associateBy { it.id }
+    private val kioskJson = Json { ignoreUnknownKeys = true }
 
-        val sessionTuples = classes.map { cls ->
-            cls.id to SessionAttendanceDataSource.getOrCreateTodaySession(classId = cls.id)
+    suspend fun fetchKioskEntries(postgrest: Postgrest = db.postgrest): List<KioskEntry> =
+        withContext(Dispatchers.Default) {
+            decodeKioskEntries(postgrest.rpc("prepare_kiosk_roster").data)
         }
 
-        // PERF-02: fetch rosters in parallel instead of sequentially.
-        // Each async block runs concurrently; awaitAll collects in declaration order,
-        // preserving the (classId, session) association via the paired result.
-        val rosterResults: List<Pair<Pair<String, Session>, List<RosterEntry>>> =
-            coroutineScope {
-                sessionTuples
-                    .map { pair -> async { pair to SessionAttendanceDataSource.fetchRoster(pair.second.id) } }
-                    .awaitAll()
-            }
+    internal fun decodeKioskEntries(data: String, now: Date = Date()): List<KioskEntry> {
+        val snapshot = kioskJson.decodeFromString(PreparedKioskRoster.serializer(), data)
+        require(snapshot.sessionDate == singaporeDateIso(now)) { "Kiosk roster is for a different day" }
 
+        val sessionIds = mutableSetOf<String>()
         val entryMap = mutableMapOf<String, KioskEntry>()
-        for ((classPair, roster) in rosterResults) {
-            val (classId, session) = classPair
-            val scheduleTime = classMap[classId]?.scheduleTime
-            val slot = KioskSession(
-                id = session.id,
-                scheduleTime = scheduleTime,
-                startedAt = session.startedAt
-            )
-            for (r in roster) {
-                val existing = entryMap[r.studentId]
-                val rMarkedAt = r.markedAt
-                if (existing != null) {
-                    val exMarkedAt = existing.markedAt
-                    entryMap[r.studentId] = existing.copy(
-                        sessions = existing.sessions + slot,
-                        status = worstStatus(existing.status, r.status),
-                        markedAt = if (rMarkedAt != null && (exMarkedAt == null || rMarkedAt > exMarkedAt)) rMarkedAt else exMarkedAt,
-                        absenceInformed = existing.absenceInformed ?: r.absenceInformed,
-                    )
-                } else {
-                    entryMap[r.studentId] = KioskEntry(
-                        studentId = r.studentId,
-                        fullName = r.fullName,
-                        status = r.status,
-                        sessions = listOf(slot),
-                        markedAt = rMarkedAt,
-                        absenceInformed = r.absenceInformed,
-                        avatarUrl = r.avatarUrl  // PROD-04
-                    )
+        for (session in snapshot.sessions) {
+            val sessionId = kioskId(session.id)
+            require(sessionIds.add(sessionId)) { "Duplicate kiosk session" }
+            session.scheduleTime?.let { LocalTime.parse(it) }
+            session.startedAt?.let { OffsetDateTime.parse(it) }
+            session.endedAt?.let { OffsetDateTime.parse(it) }
+            val studentIds = mutableSetOf<String>()
+            for (row in session.roster) {
+                val studentId = kioskId(row.studentId)
+                require(studentIds.add(studentId)) { "Duplicate student in kiosk session" }
+                require(row.fullName.isNotBlank()) { "Missing kiosk student name" }
+                row.dismissedAt?.let { OffsetDateTime.parse(it) }
+                val entry = entryMap.getOrPut(studentId) {
+                    KioskEntry(studentId, row.fullName, null, emptyList(), avatarUrl = row.avatarUrl)
                 }
+                entry.addSession(
+                    KioskSession(
+                        sessionId, session.scheduleTime, session.startedAt, row.status, row.markedAt, session.endedAt,
+                    ),
+                    row.absenceInformed.strictFlag(),
+                )
             }
         }
-        return entryMap.values.sortedBy { it.fullName }
+        return entryMap.values.sortedWith(compareBy({ it.fullName }, { it.studentId }))
     }
 
-    // late > present > absent
-    fun worstStatus(a: AttendanceStatus?, b: AttendanceStatus?): AttendanceStatus? {
-        val rank = mapOf(
-            AttendanceStatus.late to 4,
-            AttendanceStatus.present to 3,
-            AttendanceStatus.absent to 2,
-        )
-        return when {
-            a == null -> b
-            b == null -> a
-            (rank[b] ?: 0) > (rank[a] ?: 0) -> b
-            else -> a
+    private fun JsonPrimitive?.strictFlag(): Boolean? = this?.let {
+        require(!it.isString)
+        requireNotNull(it.booleanOrNull)
+    }
+
+    private fun KioskEntry.addSession(slot: KioskSession, informed: Boolean?) {
+        val next = slot.observedMarkedAt?.let { OffsetDateTime.parse(it) }
+        require((slot.status == null) == (next == null)) { "Invalid kiosk mark time" }
+        sessions += slot
+        status = worstStatus(status, slot.status)
+        val previous = markedAt
+        if (next != null && (previous == null || next.isAfter(OffsetDateTime.parse(previous)))) {
+            markedAt = slot.observedMarkedAt
         }
+        if (absenceInformed == null) absenceInformed = informed
     }
 
-    fun shouldShowKioskClass(
-        canOperateTodaySession: Boolean,
-        meetsToday: Boolean,
-        testMode: Boolean,
-    ): Boolean = canOperateTodaySession && (testMode || meetsToday)
+    private fun kioskId(value: String): String {
+        require(UUID_REGEX.matches(value)) { "Invalid kiosk ID" }
+        return value.lowercase()
+    }
+
+    fun worstStatus(a: AttendanceStatus?, b: AttendanceStatus?): AttendanceStatus? =
+        when {
+            a == AttendanceStatus.late || b == AttendanceStatus.late -> AttendanceStatus.late
+            a == AttendanceStatus.present || b == AttendanceStatus.present -> AttendanceStatus.present
+            else -> a ?: b
+        }
 
     private val UUID_REGEX =
         Regex("^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$")
@@ -116,21 +109,8 @@ internal object KioskAttendanceDataSource {
         return if (UUID_REGEX.matches(trimmed)) trimmed.lowercase() else null
     }
 
-    // ---- Day-of-week scheduling ----
-
-    /** English full weekday name ("Monday".."Sunday") for the given date in Asia/Singapore. */
-    fun weekdayName(date: Date): String {
-        val fmt = SimpleDateFormat("EEEE", Locale.ENGLISH)
-        fmt.timeZone = SINGAPORE_TIME_ZONE
-        return fmt.format(date)
-    }
-
     /** `yyyy-MM-dd` calendar date in Asia/Singapore. */
-    fun singaporeDateIso(date: Date = Date()): String {
-        val fmt = SimpleDateFormat("yyyy-MM-dd", Locale.US)
-        fmt.timeZone = SINGAPORE_TIME_ZONE
-        return fmt.format(date)
-    }
+    fun singaporeDateIso(date: Date = Date()): String = calendarDate.format(date.toInstant())
 
     /** Scheduled class end as an instant, using Asia/Singapore wall clock. */
     fun scheduledEndTime(scheduleTime: String?, durationMinutes: Int, now: Date = Date()): Date? {
@@ -143,43 +123,6 @@ internal object KioskAttendanceDataSource {
         cal.set(Calendar.MILLISECOND, 0)
         cal.add(Calendar.MINUTE, durationMinutes)
         return cal.time
-    }
-
-    /**
-     * Whether a class meets on [weekday] (an English full weekday name). The class's
-     * recurrence_rule BYDAY wins when present; otherwise schedule_day is matched; a class
-     * with neither set is treated as ad-hoc and always shown.
-     */
-    fun classMeetsToday(cls: TAVClass, weekday: String): Boolean {
-        val rule = cls.recurrenceRule
-        if (rule != null) {
-            val codes = bydayCodes(rule)
-            if (!codes.isNullOrEmpty()) return codes.contains(weekdayCode(weekday))
-        }
-        val day = cls.scheduleDay
-        if (!day.isNullOrEmpty()) return day.equals(weekday, ignoreCase = true)
-        return true
-    }
-
-    private fun weekdayCode(weekday: String): String = when (weekday.lowercase()) {
-        "monday" -> "MO"
-        "tuesday" -> "TU"
-        "wednesday" -> "WE"
-        "thursday" -> "TH"
-        "friday" -> "FR"
-        "saturday" -> "SA"
-        "sunday" -> "SU"
-        else -> ""
-    }
-
-    private fun bydayCodes(rule: String): List<String>? {
-        for (part in rule.split(";")) {
-            val kv = part.split("=", limit = 2)
-            if (kv.size == 2 && kv[0].uppercase() == "BYDAY") {
-                return kv[1].split(",").map { it.trim().uppercase() }
-            }
-        }
-        return null
     }
 
     // ---- Study Space (internal-only; migration 015) ----
@@ -198,62 +141,59 @@ internal object KioskAttendanceDataSource {
         return session to roster
     }
 
-    suspend fun markKioskAttendance(
+    internal class Write(
+        ownerId: String,
         entry: KioskEntry,
-        status: AttendanceStatus,
-        absenceInformed: Boolean? = null
+        private val action: KioskAction,
+        client: Supabase = db,
     ) {
-        for (session in entry.sessions) {
-            SessionAttendanceDataSource.markAttendance(
-                sessionId = session.id,
-                studentId = entry.studentId,
-                status = status,
-                absenceInformed = if (status == AttendanceStatus.absent) absenceInformed else null,
-            )
-        }
-    }
-
-    suspend fun clearKioskAttendance(entry: KioskEntry) {
-        for (session in entry.sessions) {
-            SessionAttendanceDataSource.clearAttendance(session.id, entry.studentId)
-        }
-    }
-
-    suspend fun markKioskSignIn(entry: KioskEntry): AttendanceStatus {
-        val now = Date()
-        var worst = AttendanceStatus.present
-        for (session in entry.sessions) {
-            val status = signInStatus(session, now)
-            SessionAttendanceDataSource.markAttendance(
-                sessionId = session.id,
-                studentId = entry.studentId,
-                status = status,
-            )
-            if (status == AttendanceStatus.late) worst = status
-        }
-        return worst
-    }
-
-    /** Present, or late when the session has started (or its scheduled time has passed). */
-    fun signInStatus(session: KioskSession, now: Date): AttendanceStatus {
-        val startedAt = session.startedAt?.let {
-            runCatching { java.time.Instant.parse(it).let { i -> Date(i.toEpochMilli()) } }.getOrNull()
-        }
-        if (startedAt != null && now.after(startedAt)) return AttendanceStatus.late
-        if (session.scheduleTime != null) {
-            // Split on ":" taking first two parts — handles both "HH:mm" and "HH:mm:ss"
-            val parts = session.scheduleTime.split(":").mapNotNull { it.toIntOrNull() }
-            if (parts.size >= 2) {
-                val classCal = Calendar.getInstance(SINGAPORE_TIME_ZONE).apply { time = now }
-                classCal.set(Calendar.HOUR_OF_DAY, parts[0])
-                classCal.set(Calendar.MINUTE, parts[1])
-                classCal.set(Calendar.SECOND, 0)
-                classCal.set(Calendar.MILLISECOND, 0)
-                if (now.after(classCal.time)) return AttendanceStatus.late
+        private val card = entry.copy(sessions = entry.sessions.toList())
+        private val postgrest: Postgrest
+        private val params = buildJsonObject {
+            require(!card.isClosed) { "Kiosk sign-in closed" }
+            put("p_student_id", kioskId(card.studentId))
+            put("p_action", action.rpcValue)
+            put("p_absence_informed", action.absenceInformed)
+            putJsonArray("p_sessions") {
+                require(card.sessions.isNotEmpty())
+                val ids = mutableSetOf<String>()
+                for (slot in card.sessions) {
+                    val sessionId = kioskId(slot.id)
+                    require(ids.add(sessionId)) { "Duplicate kiosk session" }
+                    addJsonObject {
+                        put("session_id", sessionId)
+                        put("observed_marked_at", slot.observedMarkedAt)
+                        put("client_mutation_id", UUID.randomUUID().toString())
+                    }
+                }
             }
         }
-        return AttendanceStatus.present
+
+        init {
+            val session = client.auth.currentSessionOrNull()
+            if (session?.user?.id != ownerId) throw SecurityException("Kiosk account changed")
+            // Capture the checked account. The shared client resolves auth again when sending.
+            postgrest = Postgrest.create(client, Postgrest.createConfig { jwtToken = session.accessToken })
+        }
+
+        suspend fun send(): KioskEntry {
+            val response = postgrest.rpc("apply_kiosk_attendance", params)
+            val rows = kioskJson.decodeFromString(ListSerializer(KioskAttendanceResult.serializer()), response.data)
+            require(rows.size == card.sessions.size) { "Incomplete kiosk attendance response" }
+            val byId = rows.associateBy { kioskId(it.sessionId) }
+            require(byId.size == rows.size) { "Duplicate kiosk attendance result" }
+            val saved = card.copy(status = null, sessions = emptyList(), markedAt = null, absenceInformed = null)
+            for (slot in card.sessions) {
+                val row = requireNotNull(byId[slot.id.lowercase()]) { "Kiosk session mismatch" }
+                require(action.accepts(row.status)) { "Unexpected kiosk status" }
+                val informed = row.absenceInformed.strictFlag()
+                require(informed == action.absenceInformed) { "Unexpected kiosk absence flag" }
+                saved.addSession(slot.copy(status = row.status, observedMarkedAt = row.markedAt), informed)
+            }
+            return saved
+        }
     }
+
     // ---- Safely home (migration 030, flag: push_notifications) ----
 
     /** Today's dismissals visible to the caller (RLS: parents see own children only). */

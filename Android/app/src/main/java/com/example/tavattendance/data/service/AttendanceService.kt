@@ -1,8 +1,9 @@
 package com.example.tavattendance.data.service
 
 import com.example.tavattendance.data.models.*
+import com.example.tavattendance.data.store.PendingAttendanceOwnership
 import com.example.tavattendance.data.store.PendingAttendanceRecord
-import java.util.Date
+import com.example.tavattendance.data.store.PendingAttendanceStore
 
 /**
  * Sole caller-facing attendance facade. Implementation lives in package-internal
@@ -80,13 +81,16 @@ object AttendanceService {
         SessionAttendanceDataSource.getOrCreateTodaySession(classId)
 
     suspend fun fetchClass(id: String): TAVClass? =
-        SessionAttendanceDataSource.fetchClass(id)
+        ClassStudentDataSource.fetchMyClasses(classId = id).firstOrNull { it.id == id }
 
     suspend fun startSession(id: String) =
         SessionAttendanceDataSource.startSession(id)
 
-    suspend fun endSession(id: String) =
-        SessionAttendanceDataSource.endSession(id)
+    internal suspend fun endSession(
+        id: String,
+        owner: PendingAttendanceOwnership.Token?,
+        store: PendingAttendanceStore,
+    ) = SessionAttendanceDataSource.endSession(id, owner, store::allPending)
 
     suspend fun createRetrospectiveSession(
         classId: String,
@@ -106,7 +110,7 @@ object AttendanceService {
         SessionAttendanceDataSource.updateRetrospectiveSession(sessionId, topic, notes, subTutorId)
 
     suspend fun fetchSessionNotes(id: String): String? =
-        SessionAttendanceDataSource.fetchSessionNotes(id)
+        fetchSession(id)?.notes
 
     suspend fun fetchSession(id: String): Session? =
         SessionAttendanceDataSource.fetchSession(id)
@@ -153,40 +157,11 @@ object AttendanceService {
     fun studentIdFromQrPayload(payload: String): String? =
         KioskAttendanceDataSource.studentIdFromQrPayload(payload)
 
-    fun weekdayName(date: Date): String =
-        KioskAttendanceDataSource.weekdayName(date)
-
-    fun classMeetsToday(cls: TAVClass, weekday: String): Boolean =
-        KioskAttendanceDataSource.classMeetsToday(cls, weekday)
-
-    fun shouldShowKioskClass(
-        canOperateTodaySession: Boolean,
-        meetsToday: Boolean,
-        testMode: Boolean,
-    ): Boolean = KioskAttendanceDataSource.shouldShowKioskClass(
-        canOperateTodaySession,
-        meetsToday,
-        testMode,
-    )
-
     suspend fun loadStudySpace(): Pair<Session, List<RosterEntry>> =
         KioskAttendanceDataSource.loadStudySpace()
 
-    suspend fun markKioskAttendance(
-        entry: KioskEntry,
-        status: AttendanceStatus,
-        absenceInformed: Boolean? = null
-    ) =
-        KioskAttendanceDataSource.markKioskAttendance(entry, status, absenceInformed)
-
-    suspend fun clearKioskAttendance(entry: KioskEntry) =
-        KioskAttendanceDataSource.clearKioskAttendance(entry)
-
-    suspend fun markKioskSignIn(entry: KioskEntry) =
-        KioskAttendanceDataSource.markKioskSignIn(entry)
-
-    fun signInStatus(session: KioskSession, now: Date): AttendanceStatus =
-        KioskAttendanceDataSource.signInStatus(session, now)
+    suspend fun applyKioskAttendance(ownerId: String, entry: KioskEntry, action: KioskAction): KioskEntry =
+        KioskAttendanceDataSource.Write(ownerId, entry, action).send()
 
     suspend fun fetchStudentAttendanceHistory(
         studentId: String,

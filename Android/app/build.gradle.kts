@@ -4,13 +4,9 @@ plugins {
     alias(libs.plugins.android.application)
     alias(libs.plugins.kotlin.compose)
     alias(libs.plugins.kotlin.serialization)
-    // Reads app/google-services.json (gitignored — fetch command in PORTING_NOTES.md).
     alias(libs.plugins.google.services)
 }
 
-// Supabase credentials live in Andriod/secrets.properties (gitignored).
-// Copy secrets.properties.example and fill in the values, or set the
-// same names as environment variables (CI).
 val secrets = Properties().apply {
     val file = rootProject.file("secrets.properties")
     if (file.exists()) file.inputStream().use { load(it) }
@@ -65,9 +61,6 @@ android {
     buildTypes {
         release {
             signingConfigs.findByName("release")?.let { signingConfig = it }
-            // DEVOPS-02: shrink + obfuscate release builds. The keep rules in
-            // proguard-rules.pro preserve the kotlinx-serialization / Supabase
-            // metadata that runtime decoding relies on.
             isMinifyEnabled = true
             isShrinkResources = true
             proguardFiles(
@@ -84,9 +77,16 @@ android {
         compose = true
         buildConfig = true
     }
+    testOptions {
+        unitTests.isIncludeAndroidResources = true
+    }
 }
 
 dependencies {
+    constraints {
+        implementation(libs.guava) { because("GHSA-xxph-c9ww-hj94") }
+    }
+
     implementation(libs.androidx.core.ktx)
     implementation(libs.androidx.lifecycle.runtime.ktx)
     implementation(libs.androidx.activity.compose)
@@ -118,4 +118,7 @@ dependencies {
     implementation(libs.firebase.messaging)
 
     testImplementation(libs.junit)
+    testImplementation(libs.robolectric)
+    testImplementation(libs.androidx.compose.ui.test.junit4)
+    debugImplementation(libs.androidx.compose.ui.test.manifest)
 }

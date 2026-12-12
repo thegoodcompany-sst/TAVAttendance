@@ -2,38 +2,26 @@ package com.example.tavattendance.data.service
 
 import com.example.tavattendance.core.SupabaseClient
 import com.example.tavattendance.data.models.*
-import com.example.tavattendance.data.store.PendingAttendanceRecord
-import com.example.tavattendance.data.store.pendingRecordsBelongToOwner
 import io.github.jan.supabase.auth.auth
 import io.github.jan.supabase.postgrest.from
 import io.github.jan.supabase.postgrest.postgrest
 import io.github.jan.supabase.postgrest.query.Columns
 import io.github.jan.supabase.postgrest.query.Order
 import io.github.jan.supabase.postgrest.rpc
-import io.github.jan.supabase.storage.storage
-import kotlinx.coroutines.async
-import kotlinx.coroutines.awaitAll
-import kotlinx.coroutines.coroutineScope
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
-import kotlinx.serialization.json.Json
-import kotlinx.serialization.json.JsonNull
-import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
-import kotlinx.serialization.json.encodeToJsonElement
-import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.put
-import java.text.SimpleDateFormat
-import java.util.*
-import kotlin.time.Duration.Companion.seconds
 
 internal object ClassStudentDataSource {
     private val db get() = SupabaseClient.client
 
     /** Shaped class projection for admins, assigned tutors, and recent
      * session-scoped substitutes. */
-    suspend fun fetchMyClasses(): List<TAVClass> =
-        db.postgrest.rpc("get_my_classes", buildJsonObject {}).decodeList()
+    suspend fun fetchMyClasses(classId: String? = null): List<TAVClass> =
+        db.postgrest.rpc("get_my_classes", buildJsonObject {}) {
+            if (classId != null) filter { eq("id", classId) }
+        }.decodeList()
 
     suspend fun createClass(cls: ClassInsert): TAVClass =
         db.from("classes").insert(cls) { select() }.decodeSingle<TAVClass>()
@@ -59,7 +47,7 @@ internal object ClassStudentDataSource {
     }
 
     suspend fun fetchAllStudents(): List<Student> =
-        db.from("students").select {
+        db.from("students").select(Columns.type<Student>()) {
             filter { eq("is_active", true) }
             order("full_name", Order.ASCENDING)
         }.decodeList<Student>()
@@ -97,7 +85,7 @@ internal object ClassStudentDataSource {
     /** RLS scopes rows to the caller: admins see all, tutors only students enrolled in
      * their assigned classes. */
     suspend fun fetchStudentResults(): List<StudentResult> =
-        db.from("student_results").select().decodeList<StudentResult>()
+        db.from("student_results").select(Columns.type<StudentResult>()).decodeList<StudentResult>()
 
     suspend fun upsertStudentResult(studentId: String, subject: ResultSubject, grade: String) {
         db.from("student_results").upsert(
@@ -120,7 +108,7 @@ internal object ClassStudentDataSource {
     }
 
     suspend fun fetchEnrollments(classId: String): List<Enrollment> =
-        db.from("enrollments").select {
+        db.from("enrollments").select(Columns.type<Enrollment>()) {
             filter {
                 eq("class_id", classId)
                 eq("is_active", true)
@@ -153,7 +141,7 @@ internal object ClassStudentDataSource {
     }
 
     suspend fun fetchTutors(): List<Profile> =
-        db.from("profiles").select {
+        db.from("profiles").select(Columns.type<Profile>()) {
             filter { eq("role", "tutor") }
             order("full_name", Order.ASCENDING)
         }.decodeList<Profile>()

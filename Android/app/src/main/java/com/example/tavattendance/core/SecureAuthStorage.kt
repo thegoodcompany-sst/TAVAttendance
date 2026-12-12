@@ -12,8 +12,10 @@ import javax.crypto.Cipher
 import javax.crypto.KeyGenerator
 import javax.crypto.SecretKey
 import javax.crypto.spec.GCMParameterSpec
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 
@@ -46,7 +48,7 @@ internal fun legacySupabaseSettingsKey(supabaseUrl: String, suffix: String): Str
  */
 internal class KeystoreStringStore(context: Context) {
     private val appContext = context.applicationContext
-    private val preferences = appContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+    private val preferences by lazy { appContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE) }
     private val mutex = Mutex()
 
     suspend fun put(key: String, value: String) = mutex.withLock {
@@ -167,15 +169,15 @@ internal class EncryptedSessionManager(
         }
     }
 
-    override suspend fun saveSession(session: UserSession) {
+    override suspend fun saveSession(session: UserSession) = withContext(Dispatchers.IO) {
         migrateLegacySession()
         store.put(SESSION_KEY, json.encodeToString(session))
     }
 
-    override suspend fun loadSession(): UserSession {
+    override suspend fun loadSession(): UserSession = withContext(Dispatchers.IO) {
         migrateLegacySession()
         val encoded = store.get(SESSION_KEY) ?: error("No encrypted session stored")
-        return try {
+        try {
             json.decodeFromString<UserSession>(encoded)
         } catch (error: Exception) {
             store.remove(SESSION_KEY)
@@ -183,7 +185,7 @@ internal class EncryptedSessionManager(
         }
     }
 
-    override suspend fun deleteSession() {
+    override suspend fun deleteSession() = withContext(Dispatchers.IO) {
         migrateLegacySession()
         store.remove(SESSION_KEY)
     }
@@ -210,17 +212,17 @@ internal class EncryptedCodeVerifierCache(
         }
     }
 
-    override suspend fun saveCodeVerifier(codeVerifier: String) {
+    override suspend fun saveCodeVerifier(codeVerifier: String) = withContext(Dispatchers.IO) {
         migrateLegacyVerifier()
         store.put(CODE_VERIFIER_KEY, codeVerifier)
     }
 
-    override suspend fun loadCodeVerifier(): String? {
+    override suspend fun loadCodeVerifier(): String? = withContext(Dispatchers.IO) {
         migrateLegacyVerifier()
-        return store.get(CODE_VERIFIER_KEY)
+        store.get(CODE_VERIFIER_KEY)
     }
 
-    override suspend fun deleteCodeVerifier() {
+    override suspend fun deleteCodeVerifier() = withContext(Dispatchers.IO) {
         migrateLegacyVerifier()
         store.remove(CODE_VERIFIER_KEY)
     }
