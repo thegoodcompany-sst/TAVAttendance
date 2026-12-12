@@ -1,8 +1,9 @@
-#!/bin/sh
+#!/usr/bin/env bash
 # DEVOPS-03: refuse to commit staged credentials without echoing their values.
 # Enable once per clone:  git config core.hooksPath .githooks
 
 repo_root=$(git rev-parse --show-toplevel) || exit 1
+"${BASH_SOURCE[0]%/*}/../scripts/check-private-files.sh" || exit 1
 
 # Prefer Gitleaks' maintained provider rules plus the repo's low-entropy human
 # password rules. The report template exposes only path, line and rule ID.
@@ -25,73 +26,59 @@ if command -v gitleaks >/dev/null 2>&1; then
   exit 0
 fi
 
-# Portable fallback for clones that have not installed Gitleaks yet. Scan only
-# added lines and use quiet predicates so matching values never reach output.
-if git diff --cached -U0 --no-color | grep -qE '^\+[^+].*SUPABASE_(ANON|SERVICE_ROLE)_KEY=.+'; then
-  echo "✖ pre-commit blocked: a staged change assigns a Supabase key."
-  echo "  Keep keys in gitignored config (Config.xcconfig / secrets.properties / .env.local)."
-  echo "  The matching value was suppressed."
-  exit 1
-fi
-
-if git diff --cached -U0 --no-color | grep -qE '^\+[^+].*eyJ[A-Za-z0-9_-]{20,}\.[A-Za-z0-9_-]{20,}'; then
-  echo "✖ pre-commit blocked: a staged change contains a JWT-shaped secret."
-  echo "  Keep keys in gitignored config (Config.xcconfig / secrets.properties / .env.local)."
-  echo "  The matching value was suppressed."
-  exit 1
-fi
-
-# Catch memorable credentials such as `Password: ...` even when their entropy
-# is too low for generic token detectors. Obvious sentinels remain allowed.
-if git diff --cached -U0 --no-color \
-  | awk '
-      /^\+[^+]/ {
+# Scan the staged patch once. Fail closed if producing or reading it fails.
+set -o pipefail
+if ! git diff --cached -U0 --no-color --no-ext-diff --no-textconv --no-renames \
+  | LC_ALL=C awk '
+      function block(rule) {
+        if (!found) print "✖ pre-commit blocked: " rule ". The matching value was suppressed."
+        found = 1
+      }
+      /^diff --git / { hunk = 0 }
+      /^@@ / { hunk = 1 }
+      hunk && /^\+/ {
         added = substr($0, 2)
+        if (match(added, /SUPABASE_(ANON|SERVICE_ROLE)_KEY[[:space:]]*=[[:space:]]*/)) {
+          value = tolower(substr(added, RSTART + RLENGTH))
+          gsub(/^[[:space:]"\047]+|[[:space:]"\047]+$/, "", value)
+          if (value != "" && value !~ /^(ci-placeholder-(anon|service-role)-key|your-(anon|service-role)-key(-here)?)$/ &&
+              value !~ /^(\$\{|process\.env\.|os\.environ|deno\.env|system\.getenv)/)
+            block("a staged change assigns a Supabase key")
+        }
+        # Older mawk versions do not support interval expressions.
+        jwt = added
+        while (match(jwt, /eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+/)) {
+          split(substr(jwt, RSTART, RLENGTH), segments, /\./)
+          if (length(segments[1]) >= 23 && length(segments[2]) >= 20)
+            block("a staged change contains a JWT-shaped secret")
+          jwt = substr(jwt, RSTART + RLENGTH)
+        }
+
         lowered = tolower(added)
         if (match(lowered, /(password|passwd|passphrase|pwd)[[:space:]]*(=|:|is)[[:space:]]*/)) {
-          value = substr(added, RSTART + RLENGTH)
+          value = substr(lowered, RSTART + RLENGTH)
+          if (value ~ /^password\)[[:space:]]*$/) value = ""
           sub(/^[[:space:]"\047<]+/, "", value)
-          split(value, fields, /[[:space:]]/)
-          value = fields[1]
+          sub(/[[:space:]].*$/, "", value)
           sub(/["\047>,;.)\]}]+$/, "", value)
-          lowered_value = tolower(value)
           if (length(value) >= 8 &&
-              lowered_value !~ /^(change-?me|ci-?placeholder([-_][a-z0-9_-]+)?|dummy|example|fake|not-a-secret|placeholder|redacted|test-?only|test-?password|your-?password)$/ &&
-              lowered_value !~ /^(deno\.env|env\[|os\.environ|process\.env|secrets\.|system\.getenv)/ &&
-              lowered_value !~ /^\$\{/) {
-            found = 1
-          }
+              value !~ /^(change-?me|ci-?placeholder([-_][a-z0-9_-]+)?|dummy|example|fake|not-a-secret|placeholder|redacted|test-?only|test-?password|your-?password)$/ &&
+              value !~ /^(deno\.env|env\[|os\.environ|process\.env|secrets\.|system\.getenv|\$\{)/)
+            block("a staged change contains a password-like assignment")
         }
-      }
-      END { exit found ? 0 : 1 }
-    '
-then
-  echo "✖ pre-commit blocked: a staged change contains a password-like assignment."
-  echo "  Store human credentials only in the team password manager."
-  echo "  The matching value was suppressed. Install Gitleaks for precise file/rule reporting."
-  exit 1
-fi
-
-if git diff --cached -U0 --no-color \
-  | awk '
-      /^\+[^+]/ {
-        lowered = tolower(substr($0, 2))
-        if (match(lowered, /(postgres(ql)?|mysql|mariadb|mongodb(\+srv)?|redis|amqps?):\/\/[^[:space:]\/:@]+:[^[:space:]\/@]{8,}@/)) {
+        if (match(lowered, /(postgres(ql)?|mysql|mariadb|mongodb(\+srv)?|redis|amqps?):\/\/[^[:space:]\/:@]+:[^[:space:]\/@]+@/)) {
           value = substr(lowered, RSTART, RLENGTH)
           sub(/^[^:]+:\/\//, "", value)
           sub(/^[^:]+:/, "", value)
           sub(/@$/, "", value)
-          if (value !~ /^(change-?me|ci-?placeholder([-_][a-z0-9_-]+)?|placeholder|postgres|test-?password)$/) {
-            found = 1
-          }
+          if (length(value) >= 8 && value !~ /^(change-?me|ci-?placeholder([-_][a-z0-9_-]+)?|placeholder|postgres|test-?password)$/)
+            block("a staged database/broker URL embeds a password")
         }
       }
-      END { exit found ? 0 : 1 }
+      END { exit found ? 1 : 0 }
     '
 then
-  echo "✖ pre-commit blocked: a staged database/broker URL embeds a password."
-  echo "  Store the URL in gitignored configuration or the CI secret store."
-  echo "  The matching value was suppressed."
+  echo "✖ Staged secret scan failed. Keep credentials in gitignored configuration or the password manager."
   exit 1
 fi
 

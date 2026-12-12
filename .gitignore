@@ -43,7 +43,17 @@ iOS/TAVAttendance.xcodeproj/-Xcc/
 **/*.class
 
 # Credentials — never commit live keys
-# Copy Config.xcconfig.example → Config.xcconfig and fill in values.
+*.jks
+*.keystore
+*.p8
+*.p12
+*.pfx
+*.mobileprovision
+*.provisionprofile
+*.key
+*.keychain
+*.keychain-db
+*.pem
 iOS/Config.xcconfig
 Android/secrets.properties
 station/config.toml

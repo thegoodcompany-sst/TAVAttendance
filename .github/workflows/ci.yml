@@ -9,6 +9,38 @@ permissions:
   contents: read
 
 jobs:
+  contracts:
+    name: Client, migration and release safeguards
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Verify the change against its actual base
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before }}
+        run: |
+          python3 -m venv "$RUNNER_TEMP/contracts"
+          source "$RUNNER_TEMP/contracts/bin/activate"
+          python -m pip install --only-binary=:all: pglast==7.25
+          scripts/check-private-files.sh
+          python -m unittest discover -s scripts/tests
+          node --test scripts/tests/*.test.mjs
+          python scripts/check-migrations.py "${BASE_SHA:?missing comparison commit}"
+          python scripts/check-release.py changes --base "$BASE_SHA"
+          {
+            echo '<details><summary>Reviewed migration files and later changes</summary>'
+            echo
+            echo '```json'
+            python scripts/check-reviewed-sql.py manifest "$GITHUB_SHA"
+            echo '```'
+            echo '</details>'
+          } >> "$GITHUB_STEP_SUMMARY"
+          python scripts/check-boundaries.py
+          python scripts/check-xcodegen.py
+          python scripts/preflight.py mobile
+
   secrets:
     name: Secrets (current tree)
     runs-on: ubuntu-latest
@@ -18,6 +50,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          fetch-depth: 0
           persist-credentials: false
       - name: Install pinned Gitleaks binary
         shell: bash
@@ -32,17 +65,17 @@ jobs:
           tar -xzf "$archive" -C "$binary_dir" gitleaks
           "$binary_dir/gitleaks" version
           echo "$binary_dir" >> "$GITHUB_PATH"
-      - name: Scan checked-out files without exposing matched values
+      - name: Check the tree and every incoming commit without exposing matched values
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before }}
+        shell: bash
         run: |
-          gitleaks dir "$GITHUB_WORKSPACE" \
-            --config "$GITHUB_WORKSPACE/.gitleaks.toml" \
-            --redact=100 \
-            --no-banner \
-            --no-color \
-            --log-level error \
-            --report-format template \
-            --report-template "$GITHUB_WORKSPACE/.gitleaks-report.tmpl" \
-            --report-path -
+          [[ $BASE_SHA =~ ^[a-f0-9]{40}$ ]]
+          git cat-file -e "$BASE_SHA^{commit}"
+          options=(--config .gitleaks.toml --redact=100 --no-banner --no-color --log-level error
+                   --report-format template --report-template .gitleaks-report.tmpl --report-path -)
+          gitleaks dir . "${options[@]}"
+          gitleaks git . --log-opts="$BASE_SHA..$GITHUB_SHA" "${options[@]}"
 
   web:
     name: Web (test + lint + build)
@@ -62,12 +95,12 @@ jobs:
         with:
           bun-version: 1.3.14
       - run: bun install --frozen-lockfile
-      # No patched braces exists yet (GHSA-vfj7-8cjw-p6xm, <=3.0.3, via eslint-config-next >
-      # @next/eslint-plugin-next > fast-glob > micromatch; lint-only). Remove the ignore once a fixed release lands.
-      - run: bun audit --audit-level=high --ignore=GHSA-vfj7-8cjw-p6xm
+      - run: bun audit --audit-level=high
       - run: bun run test
       - run: bun run lint
       - run: bun run build
+      - name: Exercise the production build with demo data
+        run: CHROME_PATH="$(command -v google-chrome)" bun run test:browser
 
   station:
     name: Arrival station (unit tests)
@@ -79,10 +112,15 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - run: python3 -m unittest discover -s tests -v
+      - name: Install the station and run tests without a card reader
+        run: |
+          python3 -m venv "$RUNNER_TEMP/station"
+          source "$RUNNER_TEMP/station/bin/activate"
+          python -m pip install .
+          python -m unittest discover -s tests -v
 
   edge-functions:
-    name: Edge Functions (format + lint + type-check)
+    name: Edge Functions (format + lint + type-check + tests)
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -93,9 +131,10 @@ jobs:
           deno-version: v2.8.1
       - name: Verify Edge Functions
         run: |
-          deno fmt --check supabase/functions/notify-parent/index.ts supabase/functions/cleanup-student-storage/index.ts
-          deno lint supabase/functions/notify-parent/index.ts supabase/functions/cleanup-student-storage/index.ts
-          deno check supabase/functions/notify-parent/index.ts supabase/functions/cleanup-student-storage/index.ts
+          deno fmt --check supabase/functions
+          deno lint supabase/functions
+          deno check --node-modules-dir=none --no-lock supabase/functions/*/index.ts
+          deno test --node-modules-dir=none --no-lock supabase/functions
 
   android:
     name: Android (unit tests + build)
@@ -136,9 +175,11 @@ jobs:
           }
           EOF
       - run: ./gradlew testDebugUnitTest lintDebug assembleDebug --no-daemon
+      - name: Verify minified Android build with disposable signing
+        run: ../scripts/check-android-release.sh
 
   ios:
-    name: iOS (unit tests)
+    name: iOS (unit and layout tests)
     runs-on: macos-15
     defaults:
       run:
@@ -149,7 +190,7 @@ jobs:
           persist-credentials: false
       - name: Write build-time placeholders
         run: cp Config.xcconfig.example Config.xcconfig
-      - name: Run unit tests
+      - name: Run unit tests and exercise sign-in and the demo kiosk
         run: |
           simulator_id="$(
             xcrun simctl list devices available -j |
@@ -163,6 +204,13 @@ jobs:
             -project TAVAttendance.xcodeproj \
             -scheme TAVAttendance \
             -destination "platform=iOS Simulator,id=$simulator_id" \
+            -disableAutomaticPackageResolution \
+            CODE_SIGNING_ALLOWED=NO
+          xcodebuild test \
+            -project TAVAttendance.xcodeproj \
+            -scheme TAVAttendanceLayout \
+            -destination "platform=iOS Simulator,id=$simulator_id" \
+            -parallel-testing-enabled NO \
             -disableAutomaticPackageResolution \
             CODE_SIGNING_ALLOWED=NO
       - name: Build for iPad simulator (Release, as archived)
@@ -202,6 +250,10 @@ jobs:
         env:
           TAVA_LOCAL_DB_URL: postgresql://postgres:postgres@127.0.0.1:54322/postgres
         run: |
+          set -o pipefail
+          TAVA_DB_URL="$TAVA_LOCAL_DB_URL" scripts/drift-check.sh
+          TAVA_DB_URL="$TAVA_LOCAL_DB_URL" scripts/prod-psql.py -f scripts/prod-security-check.sql
+          psql "$TAVA_LOCAL_DB_URL" -XAt -v ON_ERROR_STOP=1 -c 'SELECT key, enabled FROM feature_flags' | python3 scripts/check-flags.py
           for test_file in supabase/tests/*.sql; do
             psql "$TAVA_LOCAL_DB_URL" -v ON_ERROR_STOP=1 -f "$test_file"
           done
@@ -209,3 +261,14 @@ jobs:
         run: python3 supabase/tests/sync_attendance_concurrency_test.py
       - name: Verify attendance is serialized with session closure
         run: python3 supabase/tests/attendance_session_lock_test.py
+      - name: Race dismissals against attendance edits
+        run: python3 supabase/tests/dismissal_lock_test.py
+      - name: Rehearse the deferred NFC migration on the disposable database
+        env:
+          TAVA_LOCAL_DB_URL: postgresql://postgres:postgres@127.0.0.1:54322/postgres
+        run: |
+          env -u PGHOSTADDR -u PGSERVICE -u PGSERVICEFILE psql "$TAVA_LOCAL_DB_URL" -X \
+            -v ci="$GITHUB_ACTIONS" -v test_controls=true -f scripts/test-delayed-nfc.sql
+          TAVA_DB_URL="$TAVA_LOCAL_DB_URL" scripts/prod-psql.py -f scripts/prod-security-check.sql
+          python3 supabase/tests/attendance_session_lock_test.py
+          python3 supabase/tests/dismissal_lock_test.py

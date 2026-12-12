@@ -7,6 +7,122 @@ BEGIN TRANSACTION READ ONLY;
 SET LOCAL statement_timeout = '30s';
 SET LOCAL plpgsql.check_asserts = on;
 
+DO $$
+DECLARE
+    rpc REGPROCEDURE;
+    writer CONSTANT REGPROCEDURE := 'public.apply_kiosk_attendance(uuid,jsonb,text,boolean)'::REGPROCEDURE;
+    native_reader CONSTANT REGPROCEDURE := 'public.prepare_kiosk_roster()'::REGPROCEDURE;
+    prepare CONSTANT REGPROCEDURE := 'public.prepare_kiosk_classes()'::REGPROCEDURE;
+    viewer CONSTANT REGPROCEDURE := 'public.get_web_viewer()'::REGPROCEDURE;
+    importer CONSTANT REGPROCEDURE := 'public.import_students_with_consent(jsonb)'::REGPROCEDURE;
+    dismissal_guard CONSTANT REGPROCEDURE := 'public.check_dismissal_attendance()'::REGPROCEDURE;
+    mark_guard CONSTANT REGPROCEDURE := 'public.check_attendance_dismissal()'::REGPROCEDURE;
+    health CONSTANT REGPROCEDURE := 'public.get_health_metrics(date,timestamptz)'::REGPROCEDURE;
+    trends CONSTANT REGPROCEDURE := 'public.get_attendance_trends(date,integer,boolean)'::REGPROCEDURE;
+    body TEXT;
+BEGIN
+    SELECT LOWER(prosrc) INTO STRICT body FROM pg_proc WHERE oid = trends AND NOT prosecdef AND provolatile = 's';
+    ASSERT body LIKE '%public.is_admin() is not true%'
+        AND body LIKE '%not c.is_study_space%'
+        AND has_function_privilege('authenticated', trends, 'EXECUTE')
+        AND NOT has_function_privilege('anon', trends, 'EXECUTE')
+        AND NOT has_function_privilege('service_role', trends, 'EXECUTE'),
+        'attendance trends visibility or privileges drifted';
+    SELECT LOWER(prosrc) INTO STRICT body FROM pg_proc WHERE oid = health AND NOT prosecdef AND provolatile = 's';
+    ASSERT body LIKE '%public.is_admin() is not true%'
+        AND has_function_privilege('authenticated', health, 'EXECUTE')
+        AND NOT has_function_privilege('anon', health, 'EXECUTE')
+        AND NOT has_function_privilege('service_role', health, 'EXECUTE'),
+        'app health authority or privileges drifted';
+    FOREACH rpc IN ARRAY ARRAY[dismissal_guard, mark_guard] LOOP
+        ASSERT EXISTS (
+            SELECT FROM pg_trigger t JOIN pg_proc p ON p.oid = t.tgfoid
+            WHERE t.tgfoid = rpc AND t.tgenabled = 'O' AND p.provolatile = 'v'
+              AND p.prosecdef = (rpc = mark_guard)
+              AND 'search_path=pg_catalog, pg_temp' = ANY (p.proconfig)
+              AND t.tgrelid = CASE WHEN rpc = mark_guard THEN 'public.attendance_records'::REGCLASS
+                                    ELSE 'public.dismissals'::REGCLASS END
+        ) AND NOT has_function_privilege('authenticated', rpc, 'EXECUTE')
+          AND NOT has_function_privilege('anon', rpc, 'EXECUTE')
+          AND NOT has_function_privilege('service_role', rpc, 'EXECUTE'),
+          'dismissal integrity trigger or grants drifted';
+    END LOOP;
+    ASSERT (SELECT prosrc ILIKE '%FOR SHARE%' FROM pg_proc WHERE oid = dismissal_guard),
+        'dismissal must lock the attendance pair';
+    ASSERT (SELECT count(*) = 2 AND bool_or(tginitdeferred) AND bool_or(NOT tgdeferrable)
+            FROM pg_trigger WHERE tgfoid = mark_guard AND tgenabled = 'O'
+            AND tgrelid = 'public.attendance_records'::REGCLASS),
+        'attendance and reassignment guards must both be active';
+    SELECT LOWER(prosrc) INTO STRICT body FROM pg_proc WHERE oid = importer AND NOT prosecdef;
+    ASSERT body LIKE '%auth.uid() is null or public.is_admin() is not true%'
+        AND body LIKE '%public.create_student_with_consent(%'
+        AND body LIKE '%bulk_import%'
+        AND has_function_privilege('authenticated', importer, 'EXECUTE')
+        AND NOT has_function_privilege('anon', importer, 'EXECUTE')
+        AND NOT has_function_privilege('service_role', importer, 'EXECUTE'),
+        'student import authorization or consent path drifted';
+    SELECT LOWER(prosrc) INTO STRICT body FROM pg_proc WHERE oid = viewer AND NOT prosecdef;
+    ASSERT body LIKE '%p.id = auth.uid()%'
+        AND has_function_privilege('authenticated', viewer, 'EXECUTE')
+        AND NOT has_function_privilege('anon', viewer, 'EXECUTE')
+        AND NOT has_function_privilege('service_role', viewer, 'EXECUTE'),
+        'viewer scope or privileges drifted';
+    FOREACH rpc IN ARRAY ARRAY['public.get_kiosk_roster()'::REGPROCEDURE, writer, native_reader, prepare] LOOP
+        SELECT LOWER(prosrc) INTO STRICT body FROM pg_proc WHERE oid = rpc AND NOT prosecdef;
+        ASSERT has_function_privilege('authenticated', rpc, 'EXECUTE')
+            AND NOT has_function_privilege('anon', rpc, 'EXECUTE')
+            AND NOT has_function_privilege('service_role', rpc, 'EXECUTE'),
+            'kiosk privileges drifted';
+        ASSERT body LIKE '%not c.is_study_space%' AND body LIKE '%asia/singapore%', 'kiosk scope drifted';
+        IF rpc = prepare THEN
+            ASSERT body LIKE '%public.get_my_classes()%'
+               AND body LIKE '%c.can_operate_today_session%'
+               AND body LIKE '%public.get_or_create_today_session(missing)%'
+               AND body LIKE '%public.is_admin() is true%'
+               AND body LIKE '%not admin and public.is_tutor() is not true%',
+                'kiosk preparation authority drifted';
+        ELSIF rpc = native_reader THEN
+            ASSERT body LIKE '%public.get_my_classes()%'
+               AND body LIKE '%s.ended_at%'
+               AND body LIKE '%c.can_operate_today_session%'
+               AND body LIKE '%public.get_session_roster(s.id)%'
+               AND body LIKE '%public.dismissals d on admin and%'
+               AND body LIKE '%public.is_admin() is true%'
+               AND body LIKE '%public.prepare_kiosk_classes()%',
+                'native kiosk authorization or dismissal scope drifted';
+        ELSE
+            ASSERT body LIKE '%is_admin() is not true%', 'web kiosk must require an admin';
+        END IF;
+        IF rpc = writer THEN
+            ASSERT body LIKE '%on conflict (session_id, student_id) do nothing%'
+               AND body LIKE '%marked_at = v_item.observed_marked_at%'
+               AND body LIKE '%apply_attendance_clear(%'
+               AND body LIKE '%ta002%' AND body LIKE '%ta003%', 'kiosk stale-write or dismissal protections drifted';
+        END IF;
+    END LOOP;
+END;
+$$;
+
+-- Applying 059 out of sequence can replace the more recent disclosure query.
+DO $$
+DECLARE
+    bundle TEXT := lower(pg_get_functiondef('public.export_student_personal_data(uuid)'::regprocedure));
+    projection TEXT := lower(pg_get_functiondef('public.get_parent_dismissals()'::regprocedure));
+    confirmation TEXT := lower(pg_get_functiondef('public.mark_safely_home(uuid)'::regprocedure));
+    trigger_body TEXT := lower(pg_get_functiondef('public.notify_parent_on_dismissal()'::regprocedure));
+BEGIN
+    ASSERT regexp_count(bundle, 'is_study_space\s*=\s*false') >= 3,
+        'export lacks tuition filters for enrollments, attendance or dismissals';
+    ASSERT projection ~ 'is_study_space\s*=\s*false'
+       AND confirmation ~ 'is_study_space\s*=\s*false'
+       AND trigger_body ~ 'is_study_space\s*=\s*false',
+        'a family dismissal path lacks its tuition filter';
+    ASSERT to_regclass('public.nfc_tag_bindings') IS NULL
+        OR (bundle LIKE '%chip_uid_suffix%' AND bundle LIKE '%right(b.chip_uid, 4)%'),
+        'card disclosure must use only the suffix';
+END;
+$$;
+
 -- A missing profile must not turn IF NOT role_predicate() into IF NULL.
 DO $$
 DECLARE
@@ -866,8 +982,31 @@ BEGIN
               AND schedule = '*/15 * * * *'
               AND active
         ), 'student Storage cleanup cron is missing or inactive';
+        ASSERT EXISTS (
+            SELECT FROM cron.job
+            WHERE jobname = 'pdpa-daily-purge' AND schedule = '20 18 * * *'
+              AND active AND command = 'SELECT purge_expired_personal_data();'
+        ), 'personal data retention cron is missing, inactive or misconfigured';
+        ASSERT EXISTS (
+            SELECT FROM cron.job
+            WHERE jobname = 'app-events-purge' AND schedule = '35 18 * * *'
+              AND active AND command = 'SELECT purge_app_events();'
+        ), 'app event retention cron is missing, inactive or misconfigured';
     END IF;
 END;
 $$;
 
+-- The cleanup worker deletes completed jobs. completed_at is also the claim lease.
+\pset format unaligned
+\pset tuples_only on
+SELECT '::warning::Student storage cleanup has overdue or repeatedly failing jobs.'
+WHERE EXISTS (
+    SELECT FROM public.student_storage_cleanup_queue
+    WHERE requested_at < now() - interval '30 minutes' OR attempts >= 2
+);
+SELECT '::warning::Upload intents have been expired for more than 30 minutes.'
+WHERE EXISTS (
+    SELECT FROM public.result_slip_upload_intents
+    WHERE expires_at < now() - interval '30 minutes'
+);
 ROLLBACK;

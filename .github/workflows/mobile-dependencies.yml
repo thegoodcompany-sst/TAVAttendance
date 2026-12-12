@@ -1,0 +1,71 @@
+name: Mobile dependency advisories
+
+on:
+  schedule:
+    - cron: '23 1 * * 1'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  scan:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Verify OSV-Scanner
+        id: scanner
+        env:
+          VERSION: 2.7.1
+          SHA256: fb7dab19a8bd9bbe5c3189f09d4b7ee1820c9553a23bac202648a56efd2f6ee8
+        run: |
+          cd "$RUNNER_TEMP"
+          curl -fsSL --proto '=https' --retry 3 \
+            "https://github.com/google/osv-scanner/releases/download/v$VERSION/osv-scanner_linux_amd64" \
+            -o osv-scanner
+          printf '%s  osv-scanner\n' "$SHA256" | sha256sum --check
+          chmod +x osv-scanner
+      - uses: gradle/actions/wrapper-validation@8da46b539cd8fe6ab27ca75128919a18d757604c # v6.4.1
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: 17
+      - name: Resolve Android release runtime dependencies in the checkout
+        working-directory: Android
+        env:
+          SUPABASE_PROJECT_URL: https://example.invalid
+          SUPABASE_ANON_KEY: ci-placeholder
+          # Build configuration checks for signing values even for a dependency report.
+          KEYSTORE_FILE: unused
+          KEY_ALIAS: unused
+          KEYSTORE_PASSWORD: unused
+          KEY_PASSWORD: unused
+        run: |
+          cat > "$RUNNER_TEMP/lock.gradle" <<'GRADLE'
+          allprojects {
+              configurations.configureEach {
+                  if (name == 'releaseRuntimeClasspath') resolutionStrategy.activateDependencyLocking()
+              }
+          }
+          GRADLE
+          report=$(./gradlew -I "$RUNNER_TEMP/lock.gradle" :app:dependencies \
+            --configuration releaseRuntimeClasspath --write-locks --no-daemon --console=plain)
+          # Gradle can exit successfully with unresolved dependencies.
+          if grep -q ' FAILED' <<< "$report"; then
+            grep ' FAILED' <<< "$report"
+            exit 1
+          fi
+          grep -q '=releaseRuntimeClasspath' app/gradle.lockfile
+      - name: Check Android against local Maven advisories
+        run: |
+          "$RUNNER_TEMP/osv-scanner" scan source --offline --download-offline-databases \
+            -L Android/app/gradle.lockfile
+      - name: Check iOS against local SwiftURL advisories
+        if: "!cancelled() && steps.scanner.outcome == 'success'"
+        run: |
+          "$RUNNER_TEMP/osv-scanner" scan source --offline --download-offline-databases \
+            -L iOS/TAVAttendance.xcodeproj/project.xcworkspace/xcshareddata/swiftpm/Package.resolved
