@@ -35,6 +35,9 @@ BEGIN
     FOREACH actor IN ARRAY ARRAY[staff, teacher, family, gen_random_uuid(), NULL] LOOP
         PERFORM set_config('request.jwt.claim.sub', coalesce(actor::TEXT, ''), TRUE);
         viewer := public.get_web_viewer();
+        ASSERT (SELECT count(*) FROM profiles WHERE id IN (staff, teacher, family)) =
+            CASE WHEN actor = staff THEN 3 WHEN actor IN (teacher, family) THEN 1 ELSE 0 END,
+            'profile reads must stay scoped to the caller or admin';
         IF actor IS NULL OR actor NOT IN (staff, teacher, family) THEN
             ASSERT viewer IS NULL;
         ELSE

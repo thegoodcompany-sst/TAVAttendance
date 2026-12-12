@@ -46,6 +46,43 @@ BEGIN
     ASSERT plan::TEXT LIKE '%InitPlan%' AND plan::TEXT NOT LIKE '%is_admin()%'
            AND plan::TEXT NOT LIKE '%is_tutor()%',
         'account roles must not be evaluated inside the student scan';
+
+    PERFORM set_config('request.jwt.claim.sub', tutor::TEXT, TRUE);
+    DELETE FROM student_results WHERE student_id = enrolled AND subject = 'Math';
+    ASSERT FOUND, 'assigned tutor cannot remove a grade';
+    INSERT INTO student_results (student_id, subject, grade, updated_by)
+    VALUES (enrolled, 'Math', 'B4', tutor);
+    INSERT INTO student_results (student_id, subject, grade, updated_by)
+    VALUES (enrolled, 'Math', 'A2', tutor)
+    ON CONFLICT (student_id, subject) DO UPDATE
+        SET student_id = EXCLUDED.student_id, subject = EXCLUDED.subject,
+            grade = EXCLUDED.grade, updated_by = EXCLUDED.updated_by;
+    ASSERT EXISTS (SELECT FROM student_results WHERE student_id = enrolled AND grade = 'A2'
+                   AND updated_by = tutor), 'assigned tutor could not save a correction';
+    BEGIN
+        UPDATE student_results SET updated_by = staff WHERE student_id = enrolled AND subject = 'Math';
+        RAISE EXCEPTION 'tutor changed another editor attribution';
+    EXCEPTION WHEN insufficient_privilege THEN NULL;
+    END;
+    DELETE FROM student_results WHERE student_id = unrelated OR subject = 'English';
+    ASSERT NOT FOUND, 'tutor deleted a grade outside their class or subject';
+    BEGIN
+        INSERT INTO student_results (student_id, subject, grade, updated_by)
+        VALUES (unrelated, 'English', 'A1', tutor);
+        RAISE EXCEPTION 'tutor added an unrelated grade';
+    EXCEPTION WHEN insufficient_privilege THEN NULL;
+    END;
+    PERFORM set_config('request.jwt.claim.sub', family::TEXT, TRUE);
+    UPDATE student_results SET grade = 'A1', updated_by = family WHERE student_id = enrolled;
+    ASSERT NOT FOUND, 'parent edited a grade';
+    DELETE FROM student_results WHERE student_id = enrolled;
+    ASSERT NOT FOUND, 'parent deleted a grade';
+    BEGIN
+        INSERT INTO student_results (student_id, subject, grade, updated_by)
+        VALUES (unrelated, 'English', 'A1', family);
+        RAISE EXCEPTION 'parent added a grade';
+    EXCEPTION WHEN insufficient_privilege THEN NULL;
+    END;
 END;
 $$;
 

@@ -69,6 +69,8 @@ DECLARE
     before_write TIMESTAMPTZ;
     first_mark TIMESTAMPTZ;
     second_mark TIMESTAMPTZ;
+    departure dismissals%ROWTYPE;
+    retry dismissals%ROWTYPE;
     correction RECORD;
 BEGIN
     INSERT INTO auth.users (id, email, role, aud)
@@ -254,13 +256,42 @@ BEGIN
     INTO batch FROM jsonb_array_elements(result) WITH ORDINALITY AS receipts(item, ordinal);
     result := apply_kiosk_attendance(child, batch, 'late');
     ASSERT result #>> '{1,late_reason}' = 'Delayed bus', 'omitting a reason must preserve it';
-    INSERT INTO dismissals(session_id, student_id, dismissed_at, dismissed_by)
-    VALUES (pg_temp.fixture(3), child, now(), admin_id);
+    FOREACH actor IN ARRAY ARRAY[tutor_id, parent_id] LOOP
+        PERFORM set_config('request.jwt.claim.sub', actor::TEXT, TRUE);
+        BEGIN
+            INSERT INTO dismissals(session_id, student_id, dismissed_at)
+            VALUES (pg_temp.fixture(3), child, now());
+            RAISE EXCEPTION 'non-admin dismissed a child';
+        EXCEPTION WHEN insufficient_privilege THEN NULL;
+        END;
+    END LOOP;
+    PERFORM set_config('request.jwt.claim.sub', admin_id::TEXT, TRUE);
+    INSERT INTO dismissals(session_id, student_id, dismissed_at)
+    VALUES (pg_temp.fixture(3), child, now())
+    RETURNING * INTO STRICT departure;
+    ASSERT departure.dismissed_by = admin_id;
+    PERFORM set_config('request.jwt.claim.sub', other_admin::TEXT, TRUE);
+    INSERT INTO dismissals(session_id, student_id, dismissed_at)
+    VALUES (pg_temp.fixture(3), child, now() + INTERVAL '1 minute')
+    ON CONFLICT (session_id, student_id) DO UPDATE
+        SET session_id = EXCLUDED.session_id, student_id = EXCLUDED.student_id,
+            dismissed_at = EXCLUDED.dismissed_at
+    RETURNING * INTO STRICT retry;
+    ASSERT retry IS NOT DISTINCT FROM departure, 'retry rewrote a departure';
+    FOREACH actor IN ARRAY ARRAY[tutor_id, parent_id] LOOP
+        PERFORM set_config('request.jwt.claim.sub', actor::TEXT, TRUE);
+        DELETE FROM dismissals WHERE id = departure.id;
+        ASSERT NOT FOUND, 'non-admin undid a dismissal';
+        UPDATE dismissals SET dismissed_at = NOW() WHERE id = departure.id;
+        ASSERT NOT FOUND, 'non-admin changed a dismissal';
+    END LOOP;
+    PERFORM set_config('request.jwt.claim.sub', admin_id::TEXT, TRUE);
     batch := pg_temp.observed(child);
     PERFORM pg_temp.reject('TA003', child, batch, 'clear');
     PERFORM pg_temp.reject('TA003', child, batch, 'absent', FALSE);
     ASSERT (SELECT count(*) FROM attendance_records WHERE student_id = child AND status = 'late') = 3;
     DELETE FROM dismissals WHERE session_id = pg_temp.fixture(3) AND student_id = child;
+    ASSERT FOUND, 'admin could not undo dismissal';
     FOR correction IN
         SELECT * FROM (VALUES ('late', NULL), ('present', NULL), ('absent', FALSE), ('absent', NULL))
             AS changes(action, informed)

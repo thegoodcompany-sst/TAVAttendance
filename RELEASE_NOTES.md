@@ -13,6 +13,9 @@
   Weekly trends and monthly comparisons now share one database query.
 - The database checks the account role once per query on busy lists and
   reports. Access to each class, student and subject is still checked.
+  Fresh installations now grant the access needed for profile reads,
+  grades and dismissals. Retrying a dismissal keeps its original time and
+  staff member.
 - Web registers and the sign-in board detect competing edits. On all three
   apps, kiosk changes save every class together. Staff must undo a dismissal
   before clearing attendance or marking the child absent. Closed classes
@@ -44,7 +47,7 @@
 - Updated web dependencies, Android build tools and iPad build checks.
   CI now checks access rules, migrations, client boundaries, release inputs,
   browser behavior, and races between attendance updates and class closure.
-  The rollout of 062–071 and device checks are tracked in [HUMANS.md](HUMANS.md).
+  The rollout of 062–072 and device checks are tracked in [HUMANS.md](HUMANS.md).
 
 ## 1.1.3 — 2026-08-17
 

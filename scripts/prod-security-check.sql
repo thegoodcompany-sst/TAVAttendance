@@ -907,6 +907,29 @@ BEGIN
     ASSERT has_table_privilege(
         'authenticated', 'public.awards', 'INSERT'
     ), 'awards RLS boundary lacks authenticated INSERT privilege';
+    ASSERT has_table_privilege('authenticated', 'public.profiles', 'SELECT')
+       AND has_table_privilege('authenticated', 'public.student_results', 'SELECT')
+       AND has_table_privilege('authenticated', 'public.student_results', 'DELETE')
+       AND has_table_privilege('authenticated', 'public.dismissals', 'DELETE')
+       AND (SELECT bool_and(has_column_privilege('authenticated', relation, field, operation))
+            FROM (VALUES ('public.dismissals', ARRAY['session_id', 'student_id', 'dismissed_at']),
+                         ('public.student_results', ARRAY['student_id', 'subject', 'grade', 'updated_by']))
+                 AS required(relation, columns)
+            CROSS JOIN LATERAL unnest(columns) AS fields(field)
+            CROSS JOIN (VALUES ('INSERT'), ('UPDATE')) AS ops(operation)),
+       'missing client privileges for account, results or dismissal work';
+    ASSERT (SELECT count(*) = 3 AND bool_and(relrowsecurity) FROM pg_class
+            WHERE oid IN ('public.profiles'::regclass, 'public.student_results'::regclass,
+                          'public.dismissals'::regclass))
+       AND EXISTS (SELECT FROM pg_policies WHERE schemaname = 'public' AND tablename = 'student_results'
+                   AND policyname = 'student_results: record the editor' AND permissive = 'RESTRICTIVE'
+                   AND with_check LIKE '%updated_by%auth.uid()%')
+       AND EXISTS (SELECT FROM pg_trigger t JOIN pg_proc p ON t.tgfoid = p.oid
+                   WHERE tgrelid = 'public.dismissals'::regclass AND tgenabled = 'O'
+                     AND tgfoid = 'public.bind_dismissal_actor()'::regprocedure AND NOT p.prosecdef
+                     AND p.prosrc ILIKE '%auth.uid()%')
+       AND NOT has_function_privilege('authenticated', 'public.bind_dismissal_actor()', 'EXECUTE'),
+       'client table access control or attribution drifted';
     ASSERT has_table_privilege(
         'anon', 'public.policy_documents', 'SELECT'
     ) AND has_table_privilege(

@@ -95,8 +95,8 @@ BEGIN
         AND class_id BETWEEN pg_temp.local_id(3) AND pg_temp.local_id(8));
     INSERT INTO attendance_records(session_id, student_id, status, late_reason, client_mutation_id)
     VALUES (session_b, student, 'late', 'Bus', gen_random_uuid()::TEXT);
-    INSERT INTO dismissals(session_id, student_id, dismissed_at, dismissed_by)
-    VALUES (session_b, student, now(), admin_id);
+    INSERT INTO dismissals(session_id, student_id, dismissed_at)
+    VALUES (session_b, student, now());
     PERFORM set_session_lifecycle(session_b, 'end');
 
     roster := prepare_kiosk_roster();

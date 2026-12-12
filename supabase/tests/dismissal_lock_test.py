@@ -13,10 +13,10 @@ def write(action, session, student, reject=False):
     mutation = f'edit-{session}-{student}'
     actor = ADMIN if action in ('insert', 'activate') else TUTOR
     if action == 'insert':
-        sql = f"""INSERT INTO dismissals (session_id, student_id, dismissed_at, dismissed_by)
-                  VALUES ('{session}', '{student}', NOW(), auth.uid());"""
+        sql = f"""INSERT INTO dismissals (session_id, student_id, dismissed_at)
+                  VALUES ('{session}', '{student}', NOW());"""
     elif action == 'activate':
-        sql = f"""UPDATE dismissals SET dismissed_at = NOW(), dismissed_by = auth.uid()
+        sql = f"""UPDATE dismissals SET dismissed_at = NOW()
                   WHERE {where} AND dismissed_at IS NULL;"""
     elif action == 'absent':
         sql = f"""UPDATE attendance_records SET status = 'absent',

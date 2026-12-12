@@ -60,13 +60,20 @@ WHERE p.pronamespace = 'public'::regnamespace AND p.prokind = 'f'
       'export_student_personal_data', 'get_kiosk_roster', 'apply_kiosk_attendance',
       'prepare_kiosk_classes', 'prepare_kiosk_roster', 'get_web_viewer',
       'import_students_with_consent', 'check_dismissal_attendance', 'check_attendance_dismissal',
-      'get_health_metrics', 'get_attendance_trends'
+      'get_health_metrics', 'get_attendance_trends', 'bind_dismissal_actor'
   );
 CREATE TEMP TABLE before_rehearsal AS TABLE rehearsal_functions;
 CREATE TEMP VIEW rehearsal_policies AS
 SELECT * FROM pg_policies WHERE schemaname = 'public';
 CREATE TEMP TABLE before_policies AS TABLE rehearsal_policies;
+CREATE TEMP VIEW rehearsal_grants AS
+SELECT table_name, column_name, privilege_type, is_grantable
+FROM information_schema.column_privileges
+WHERE table_schema = 'public' AND table_name IN ('profiles', 'student_results', 'dismissals')
+  AND grantee = 'authenticated';
+CREATE TEMP TABLE before_grants AS TABLE rehearsal_grants;
 
+\ir ../supabase/migrations/down/072_client_table_access.sql
 \ir ../supabase/migrations/down/071_attendance_trends.sql
 \ir ../supabase/migrations/down/070_statement_role_checks.sql
 \ir ../supabase/migrations/down/069_health_metrics.sql
@@ -91,7 +98,7 @@ COMMIT;
     \endif
 \endif
 
-\echo Testing 061 through 071 with 059 held
+\echo Testing 061 through 072 with 059 held
 \ir ../supabase/migrations/061_fail_closed_role_checks.sql
 \ir ../supabase/migrations/062_attendance_session_lock.sql
 \ir ../supabase/migrations/063_family_tuition_scope.sql
@@ -103,6 +110,7 @@ COMMIT;
 \ir ../supabase/migrations/069_health_metrics.sql
 \ir ../supabase/migrations/070_statement_role_checks.sql
 \ir ../supabase/migrations/071_attendance_trends.sql
+\ir ../supabase/migrations/072_client_table_access.sql
 SELECT pg_temp.check_session_locks(true);
 DO $$
 BEGIN
@@ -143,6 +151,11 @@ BEGIN
         UNION ALL
         (TABLE before_policies EXCEPT TABLE rehearsal_policies)
     ), 'row access changed after rollback and replay';
+    ASSERT NOT EXISTS (
+        (TABLE rehearsal_grants EXCEPT TABLE before_grants)
+        UNION ALL
+        (TABLE before_grants EXCEPT TABLE rehearsal_grants)
+    ), 'client table grants changed after rollback and replay';
 END $$;
 \ir ../supabase/tests/fail_closed_role_checks_test.sql
 \ir ../supabase/tests/study_space_exclusion_contract_test.sql
