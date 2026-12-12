@@ -65,7 +65,6 @@ export function PdpaPanel({
         setConfirm(null)
       } else {
         router.push('/students')
-        router.refresh()
       }
     })
   }

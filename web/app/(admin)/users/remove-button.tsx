@@ -1,7 +1,6 @@
 'use client'
 
 import { useState } from 'react'
-import { useRouter } from 'next/navigation'
 import { Trash2 } from 'lucide-react'
 import { removeUser } from '@/app/actions/invite'
 import { useActionFeedback } from '@/components/use-action-feedback'
@@ -35,17 +34,12 @@ function showDialog(dialog: HTMLDialogElement | null) {
 }
 
 function RemovalDialog({ userId, name, onClose }: Account & { onClose: () => void }) {
-  const router = useRouter()
   const { pending, error, run } = useActionFeedback(
     'Could not confirm removal. Reload the accounts list before trying again.',
   )
 
   function handleRemove() {
-    run(async () => {
-      const result = await removeUser(userId)
-      if (!result.error) router.refresh()
-      return result
-    })
+    run(() => removeUser(userId))
   }
 
   return (

@@ -92,7 +92,8 @@ enum IntentSupport {
     /// The Supabase session persists across launches, while the kiosk PIN unlock
     /// intentionally does not. Enforce both boundaries for every App Intent path.
     static func requireKioskAuthorization() async throws {
-        let allowed = await MainActor.run { KioskSecurityState.shared.allowsAppIntents }
+        await KioskPINStore.initializeIfNeeded()
+        let allowed = await MainActor.run { KioskSecurityState.shared.allowsAdminActions }
         guard allowed else { throw AppIntentError.kioskLocked }
     }
 

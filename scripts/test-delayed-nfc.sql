@@ -60,7 +60,8 @@ WHERE p.pronamespace = 'public'::regnamespace AND p.prokind = 'f'
       'export_student_personal_data', 'get_kiosk_roster', 'apply_kiosk_attendance',
       'prepare_kiosk_classes', 'prepare_kiosk_roster', 'get_web_viewer',
       'import_students_with_consent', 'check_dismissal_attendance', 'check_attendance_dismissal',
-      'get_health_metrics', 'get_attendance_trends', 'bind_dismissal_actor'
+      'get_health_metrics', 'get_attendance_trends', 'get_staff_dashboard', 'bind_dismissal_actor',
+      'update_retrospective_session'
   );
 CREATE TEMP TABLE before_rehearsal AS TABLE rehearsal_functions;
 CREATE TEMP VIEW rehearsal_policies AS
@@ -73,6 +74,9 @@ WHERE table_schema = 'public' AND table_name IN ('profiles', 'student_results', 
   AND grantee = 'authenticated';
 CREATE TEMP TABLE before_grants AS TABLE rehearsal_grants;
 
+\ir ../supabase/migrations/down/075_preserve_session_notes.sql
+\ir ../supabase/migrations/down/074_staff_dashboard.sql
+\ir ../supabase/migrations/down/073_tutor_read_scope.sql
 \ir ../supabase/migrations/down/072_client_table_access.sql
 \ir ../supabase/migrations/down/071_attendance_trends.sql
 \ir ../supabase/migrations/down/070_statement_role_checks.sql
@@ -98,7 +102,7 @@ COMMIT;
     \endif
 \endif
 
-\echo Testing 061 through 072 with 059 held
+\echo Testing 061 through 075 with 059 held
 \ir ../supabase/migrations/061_fail_closed_role_checks.sql
 \ir ../supabase/migrations/062_attendance_session_lock.sql
 \ir ../supabase/migrations/063_family_tuition_scope.sql
@@ -111,6 +115,9 @@ COMMIT;
 \ir ../supabase/migrations/070_statement_role_checks.sql
 \ir ../supabase/migrations/071_attendance_trends.sql
 \ir ../supabase/migrations/072_client_table_access.sql
+\ir ../supabase/migrations/073_tutor_read_scope.sql
+\ir ../supabase/migrations/074_staff_dashboard.sql
+\ir ../supabase/migrations/075_preserve_session_notes.sql
 SELECT pg_temp.check_session_locks(true);
 DO $$
 BEGIN
@@ -125,6 +132,9 @@ END $$;
 \ir ../supabase/tests/dismissal_integrity_test.sql
 \ir ../supabase/tests/health_metrics_test.sql
 \ir ../supabase/tests/statement_role_checks_test.sql
+\ir ../supabase/tests/tutor_read_scope_test.sql
+\ir ../supabase/tests/staff_dashboard_test.sql
+\ir ../supabase/tests/retrospective_sessions_test.sql
 \ir ../supabase/tests/attendance_trends_test.sql
 \ir ../supabase/tests/web_viewer_test.sql
 \ir ../supabase/tests/import_students_test.sql

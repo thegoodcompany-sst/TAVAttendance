@@ -2,6 +2,7 @@ package com.example.tavattendance.auth
 
 import android.content.Context
 import android.content.ContextWrapper
+import android.os.Build
 import androidx.biometric.BiometricManager
 import androidx.biometric.BiometricManager.Authenticators.BIOMETRIC_STRONG
 import androidx.biometric.BiometricManager.Authenticators.DEVICE_CREDENTIAL
@@ -17,14 +18,17 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.style.TextAlign
 import androidx.core.content.ContextCompat
 import androidx.core.content.edit
+import androidx.fragment.app.Fragment
 import androidx.fragment.app.FragmentActivity
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
@@ -42,11 +46,24 @@ object BiometricPrefs {
         prefs(context).edit { putBoolean(KEY, enabled) }
     }
 
-    fun isAvailable(context: Context) =
-        BiometricManager.from(context)
-            .canAuthenticate(BIOMETRIC_STRONG or DEVICE_CREDENTIAL) ==
-            BiometricManager.BIOMETRIC_SUCCESS
+    private fun availability(context: Context) =
+        BiometricManager.from(context).canAuthenticate(unlockMethods(Build.VERSION.SDK_INT))
+
+    fun isAvailable(context: Context) = availability(context) == BiometricManager.BIOMETRIC_SUCCESS
+
+    internal fun afterSignOut(context: Context, sessionCleared: Boolean, status: () -> Int = { availability(context) }) {
+        if (!sessionCleared || !isEnabled(context)) return
+        when (status()) {
+            BiometricManager.BIOMETRIC_ERROR_NO_HARDWARE,
+            BiometricManager.BIOMETRIC_ERROR_NONE_ENROLLED,
+            BiometricManager.BIOMETRIC_ERROR_UNSUPPORTED -> setEnabled(context, false)
+        }
+    }
 }
+
+// Only Android 11+ supports the combined prompt without launching a separate activity.
+internal fun unlockMethods(api: Int) =
+    if (api >= Build.VERSION_CODES.R) BIOMETRIC_STRONG or DEVICE_CREDENTIAL else BIOMETRIC_STRONG
 
 private tailrec fun Context.fragmentActivityOrNull(): FragmentActivity? = when (this) {
     is FragmentActivity -> this
@@ -54,25 +71,58 @@ private tailrec fun Context.fragmentActivityOrNull(): FragmentActivity? = when (
     else -> null
 }
 
-fun showBiometricPrompt(
+private const val PROMPT_HOST = "tava.biometric"
+
+private fun showBiometricPrompt(
     activity: FragmentActivity,
     title: String,
-    onSuccess: () -> Unit,
-) {
+    onResult: (Boolean) -> Unit,
+): () -> Unit {
+    val manager = activity.supportFragmentManager
+    if (manager.isStateSaved || !BiometricPrefs.isAvailable(activity)) {
+        onResult(false)
+        return {}
+    }
+    // AndroidX shares the latest callback across all prompts on one host. Give
+    // each request its own host so a previous request cannot answer a new one.
+    val host = Fragment()
+    manager.beginTransaction().apply {
+        manager.findFragmentByTag(PROMPT_HOST)?.let { remove(it) }
+        add(host, PROMPT_HOST)
+    }.commitNow()
+    var active = true
+    fun finish(granted: Boolean) {
+        if (!active) return
+        active = false
+        manager.beginTransaction().remove(host).commitAllowingStateLoss()
+        onResult(granted)
+    }
     val prompt = BiometricPrompt(
-        activity,
+        host,
         ContextCompat.getMainExecutor(activity),
         object : BiometricPrompt.AuthenticationCallback() {
             override fun onAuthenticationSucceeded(result: BiometricPrompt.AuthenticationResult) {
-                onSuccess()
+                finish(true)
+            }
+
+            override fun onAuthenticationError(errorCode: Int, errString: CharSequence) {
+                finish(false)
             }
         }
     )
+    val methods = unlockMethods(Build.VERSION.SDK_INT)
     val info = BiometricPrompt.PromptInfo.Builder()
         .setTitle(title)
-        .setAllowedAuthenticators(BIOMETRIC_STRONG or DEVICE_CREDENTIAL)
+        .setAllowedAuthenticators(methods)
+        .apply { if (methods == BIOMETRIC_STRONG) setNegativeButtonText("Cancel") }
         .build()
     prompt.authenticate(info)
+    return {
+        if (active) {
+            finish(false)
+            prompt.cancelAuthentication()
+        }
+    }
 }
 
 @Composable
@@ -88,62 +138,133 @@ internal fun BiometricMenuItem(onDismiss: () -> Unit) {
             if (enabled) {
                 BiometricPrefs.setEnabled(context, false)
             } else {
-                showBiometricPrompt(activity, "Enable biometric unlock") {
-                    BiometricPrefs.setEnabled(context, true)
+                showBiometricPrompt(activity, "Enable biometric unlock") { granted ->
+                    if (granted) BiometricPrefs.setEnabled(context, true)
                 }
             }
         }
     )
 }
 
-/**
- * Biometric gate over the already-persisted Supabase session (opt-in via
- * [BiometricPrefs]). Mirrors iOS BiometricLockView: unlock with biometrics or
- * device credential, or sign out back to the password login.
- */
 @Composable
-fun BiometricGate(onSignOut: () -> Unit, content: @Composable () -> Unit) {
+fun BiometricGate(accountId: String, onSignOut: () -> Unit, content: @Composable () -> Unit) {
     val context = LocalContext.current
-    var unlocked by rememberSaveable { mutableStateOf(false) }
-
-    if (!BiometricPrefs.isEnabled(context)) {
-        content()
-        return
-    }
-
     val activity = context.fragmentActivityOrNull()
     if (activity == null) {
-        LaunchedEffect(Unit) { onSignOut() }
-        return
-    }
-
-    val lifecycleOwner = LocalLifecycleOwner.current
-    DisposableEffect(lifecycleOwner) {
-        val observer = LifecycleEventObserver { _, event ->
-            if (event == Lifecycle.Event.ON_STOP) unlocked = false
+        if (BiometricPrefs.isEnabled(context)) {
+            LaunchedEffect(accountId) { onSignOut() }
+        } else {
+            content()
         }
-        lifecycleOwner.lifecycle.addObserver(observer)
-        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
-    }
-
-    if (unlocked) {
-        content()
         return
     }
+    BiometricGateContent(accountId, onSignOut, { callback ->
+        showBiometricPrompt(activity, "Unlock TAVA Attendance", callback)
+    }, content)
+}
 
-    LaunchedEffect(Unit) {
-        showBiometricPrompt(activity, "Unlock TAVA Attendance") { unlocked = true }
+private class DeviceAccess {
+    var unlocked by mutableStateOf(false)
+        private set
+    private var request by mutableStateOf<Any?>(null)
+    private var cancel: (() -> Unit)? = null
+    val pending get() = request != null
+
+    fun unlock(prompt: ((Boolean) -> Unit) -> (() -> Unit)) {
+        if (pending || unlocked) return
+        val attempt = Any()
+        request = attempt
+        val dismiss = prompt { granted ->
+            if (request === attempt) {
+                request = null
+                cancel = null
+                unlocked = granted
+            }
+        }
+        if (request === attempt) cancel = dismiss
     }
 
-    Surface(modifier = Modifier.fillMaxSize()) {
-        AccountAccessLayout {
-            Text("TAVA Attendance", style = MaterialTheme.typography.headlineSmall, textAlign = TextAlign.Center)
-            Button(onClick = {
-                showBiometricPrompt(activity, "Unlock TAVA Attendance") { unlocked = true }
-            }) {
-                Text("Unlock")
+    fun lock() {
+        request = null
+        unlocked = false
+        cancel?.invoke()
+        cancel = null
+    }
+}
+
+@Composable
+internal fun BiometricGateContent(
+    accountId: String,
+    onSignOut: () -> Unit,
+    prompt: ((Boolean) -> Unit) -> (() -> Unit),
+    content: @Composable () -> Unit,
+) = key(accountId) {
+    val context = LocalContext.current
+    val owner = LocalLifecycleOwner.current
+    val lifecycle = owner.lifecycle
+    val screens = rememberSaveableStateHolder()
+    val access = remember(owner) { DeviceAccess() }
+    var enabled by remember(owner) { mutableStateOf(BiometricPrefs.isEnabled(context)) }
+    var confirmingSignOut by remember(owner) { mutableStateOf(false) }
+    var signingOut by remember { mutableStateOf(false) }
+
+    DisposableEffect(owner) {
+        var promptOnStart = true
+        val observer = LifecycleEventObserver { _, event ->
+            when (event) {
+                Lifecycle.Event.ON_START -> if (promptOnStart && enabled && !signingOut && !confirmingSignOut) {
+                    access.unlock(prompt)
+                }
+                Lifecycle.Event.ON_STOP -> {
+                    // An interrupted prompt needs a deliberate retry.
+                    promptOnStart = !access.pending
+                    access.lock()
+                    // The account menu can change the preference while content is visible.
+                    enabled = BiometricPrefs.isEnabled(context)
+                }
+                else -> Unit
             }
-            TextButton(onClick = onSignOut) { Text("Sign Out") }
+        }
+        lifecycle.addObserver(observer)
+        onDispose {
+            lifecycle.removeObserver(observer)
+            access.lock()
+        }
+    }
+
+    if (!enabled || access.unlocked) {
+        screens.SaveableStateProvider(accountId, content)
+    } else {
+        Surface(modifier = Modifier.fillMaxSize()) {
+            AccountAccessLayout {
+                Text("TAVA Attendance", style = MaterialTheme.typography.headlineSmall, textAlign = TextAlign.Center)
+                if (!signingOut && !access.pending && !BiometricPrefs.isAvailable(context)) {
+                    val advice = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                        "Check your screen lock or biometrics in device settings, then try again."
+                    } else {
+                        "Check that a supported biometric is set up in device settings, then try again."
+                    }
+                    Text(advice, textAlign = TextAlign.Center)
+                    Text("If this device no longer supports unlock, sign out and sign in with your password.",
+                        style = MaterialTheme.typography.bodyMedium, textAlign = TextAlign.Center)
+                }
+                Button(enabled = !access.pending && !signingOut, onClick = {
+                    if (lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)) access.unlock(prompt)
+                }) {
+                    Text("Unlock")
+                }
+                TextButton(enabled = !signingOut, onClick = {
+                    access.lock()
+                    confirmingSignOut = true
+                }) { Text("Sign Out") }
+            }
+        }
+        if (confirmingSignOut) {
+            ConfirmSignOut(onCancel = { confirmingSignOut = false }, onSignOut = {
+                confirmingSignOut = false
+                signingOut = true
+                onSignOut()
+            })
         }
     }
 }

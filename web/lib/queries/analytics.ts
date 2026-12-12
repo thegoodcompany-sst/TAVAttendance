@@ -1,68 +1,9 @@
 import { cache } from 'react'
 import { weekStartOf } from '@/lib/date'
-import { isFeatureEnabled } from '@/lib/feature-flags'
 import { createClient } from '@/lib/supabase/server'
-import {
-  calendarWindow,
-  embeddedCount,
-  filterDatesByTuitionDay,
-  monthlyDropsFromBuckets,
-  weeklyAttendanceFromRecords,
-} from './analytics-helpers'
-import { attendanceDate, getTodaySessions } from './attendance'
-import { collectById, collectRanges } from './pages'
-
-export type DailyAttendancePoint = {
-  date: string
-  present: number
-  late: number
-}
-
-export async function getDailyAttendance(days = 14): Promise<DailyAttendancePoint[]> {
-  const today = attendanceDate()
-  const dates = calendarWindow(today, days)
-  if (!dates.length) return []
-
-  const supabase = await createClient()
-  const [history, sessions, testMode] = await Promise.all([
-    collectById('getDailyAttendance', after => {
-      const query = supabase
-        .from('sessions')
-        .select(`
-          id, session_date, class:classes!inner(),
-          present:attendance_records(count), late:attendance_records(count)
-        `, { count: 'exact' })
-        .eq('class.is_study_space', false)
-        .eq('present.status', 'present')
-        .eq('late.status', 'late')
-        .gte('session_date', dates[0])
-        .lt('session_date', today)
-        .order('id')
-        .limit(1000)
-      return after ? query.gt('id', after) : query
-    }),
-    getTodaySessions(),
-    isFeatureEnabled('test_mode'),
-  ])
-
-  const points = new Map(filterDatesByTuitionDay(dates, testMode)
-    .map(date => [date, { date, present: 0, late: 0 }]))
-  for (const row of history) {
-    const point = points.get(row.session_date)
-    if (!point) continue
-    point.present += embeddedCount(row.present)
-    point.late += embeddedCount(row.late)
-  }
-  // Share today's counts with the schedule even during live check-ins.
-  const current = points.get(today)
-  if (current) {
-    for (const session of sessions) {
-      current.present += session.presentCount
-      current.late += session.lateCount
-    }
-  }
-  return [...points.values()]
-}
+import { monthlyDropsFromBuckets, weeklyAttendanceFromRecords } from './analytics-helpers'
+import { attendanceDate } from './attendance'
+import { collectRanges } from './pages'
 
 export type AttendanceSummaryRow = {
   studentId: string

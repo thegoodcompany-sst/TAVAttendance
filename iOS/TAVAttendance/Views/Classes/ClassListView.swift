@@ -14,6 +14,7 @@ struct ClassListView: View {
     @State private var showingExport = false
     @State private var showingImport = false
     @State private var showingParentLinks = false
+    @State private var confirmingSignOut = false
     @AppStorage("biometricUnlockEnabled") private var biometricUnlockEnabled = false
 
     private var isAdmin: Bool { authManager.currentProfile?.role == "admin" }
@@ -123,13 +124,18 @@ struct ClassListView: View {
                             Divider()
                         }
                         Button(role: .destructive) {
-                            Task { try? await authManager.signOut() }
+                            if PendingAttendanceStore.shared.mayHaveUnsyncedMarks {
+                                confirmingSignOut = true
+                            } else {
+                                Task { try? await authManager.signOut() }
+                            }
                         } label: {
                             Text("Sign Out")
                         }
                     } label: {
                         Image(systemName: "person.circle")
                     }
+                    .signOutConfirmation(isPresented: $confirmingSignOut, account: authManager)
                 }
             }
         }

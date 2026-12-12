@@ -1,4 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { revalidatePath } from 'next/cache'
 import { createDemoClient, type DemoDatabase } from '@/lib/demo/emulator'
 
 const { rpc, requireAdmin } = vi.hoisted(() => ({ rpc: vi.fn(), requireAdmin: vi.fn() }))
@@ -24,6 +25,12 @@ beforeEach(() => {
 })
 
 describe('student action input boundary', () => {
+  it('refreshes both staff directories after a confirmed new student', async () => {
+    expect(await createStudent({ fullName: student.full_name }, true)).toEqual({ error: null })
+    expect(revalidatePath).toHaveBeenCalledWith('/students')
+    expect(revalidatePath).toHaveBeenCalledWith('/mobile/students')
+  })
+
   it('rejects truthy non-boolean consent without writing', async () => {
     const consent = 'false' as unknown as boolean
     expect((await createStudent({ fullName: 'Example Student' }, consent)).error).toMatch(/consent/)
@@ -45,8 +52,8 @@ describe('student action input boundary', () => {
       error: null,
       created: 1,
       skipped: [
-        { row: 2, reason: 'Student fields must be text' },
-        { row: 3, reason: 'Student fields must be text' },
+        { row: 2, reason: 'Student fields must be text', action: 'correct' },
+        { row: 3, reason: 'Student fields must be text', action: 'correct' },
       ],
     })
     expect(rpc).toHaveBeenCalledTimes(1)
@@ -94,7 +101,7 @@ describe('student write confirmations', () => {
     expect(await bulkImportStudents(rows, true)).toEqual({
       error: null,
       created: 2,
-      skipped: [2, 3, 4].map(row => ({ row, reason: expect.stringMatching(/check the student list before retrying/i) })),
+      skipped: [2, 3, 4].map(row => ({ row, action: 'verify', reason: expect.stringMatching(/check the student list before retrying/i) })),
     })
     expect(rpc).toHaveBeenCalledTimes(1)
   })
@@ -157,7 +164,20 @@ describe('batched CSV imports', () => {
     expect(rpc).toHaveBeenCalledTimes(3)
     expect(result.created).toBe(1)
     expect(result.skipped).toHaveLength(200)
-    expect(result.skipped[199]).toEqual({ row: 200, reason: expect.stringMatching(/check the student list/i) })
+    expect(result.skipped.every(issue => issue.action === 'verify')).toBe(true)
+    expect(result.skipped[199]).toEqual({ row: 200, action: 'verify', reason: expect.stringMatching(/check the student list/i) })
+    expect(revalidatePath).toHaveBeenCalledWith('/students')
+    expect(revalidatePath).toHaveBeenCalledWith('/mobile/students')
+  })
+
+  it('only offers to correct explicit rejections and input errors', async () => {
+    rpc.mockResolvedValueOnce({ data: [
+      success(1), { error: 'invalid_date' }, { error: 'unknown' }, { ...success(2), full_name: 'Mismatch', error: 'rejected' },
+    ], error: null })
+    const result = await bulkImportStudents([row, { fullName: '' }, row, row, row], true)
+    expect(result.skipped.map(({ row, action }) => [row, action])).toEqual([
+      [2, 'correct'], [3, 'correct'], [4, 'verify'], [5, 'verify'],
+    ])
   })
 
   it('preserves file order across rejected rows, input errors and ambiguous receipts', async () => {
@@ -167,6 +187,7 @@ describe('batched CSV imports', () => {
     const result = await bulkImportStudents([row, { fullName: '' }, row, row, row, { ...row, notes: 'S0000000A' }], true)
     expect(result.created).toBe(1)
     expect(result.skipped.map(s => s.row)).toEqual([1, 2, 4, 5, 6])
+    expect(result.skipped.every(issue => issue.action === 'correct')).toBe(true)
     expect(result.skipped.map(s => s.reason).join(' ')).not.toContain('S0000000A')
   })
 

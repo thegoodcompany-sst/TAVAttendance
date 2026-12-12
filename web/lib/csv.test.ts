@@ -1,7 +1,13 @@
 import { describe, expect, it } from 'vitest'
-import { parseStudentCsv } from './csv'
+import { parseStudentCsv, studentCsvDraft } from './csv'
 
 describe('student CSV import', () => {
+  it('preserves every field when staff edit only the rejected records', () => {
+    const input = parseStudentCsv('OK\r\nName,2013-02-30,"Sch, A",P5,"Line 1\nLine ""2"""\r\n,,Another School')
+    const rejected = input.slice(1)
+    expect(parseStudentCsv(studentCsvDraft(rejected))).toEqual(rejected)
+  })
+
   it('keeps multiline quoted notes in one student record', () => {
     expect(parseStudentCsv('full_name,date_of_birth,school,year_of_study,notes\r\nExample Student,,"Example, School",P4,"First line\r\nSecond ""quoted"" line"\r\n')).toEqual([
       { fullName: 'Example Student', dateOfBirth: null, school: 'Example, School', yearOfStudy: 'P4', notes: 'First line\r\nSecond "quoted" line' },

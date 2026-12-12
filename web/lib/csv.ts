@@ -9,6 +9,18 @@ export type ParsedStudentRow = {
   notes: string | null
 }
 
+export const STUDENT_CSV_HEADER = 'full_name,date_of_birth,school,year_of_study,notes'
+
+export function studentCsvDraft(records: ParsedStudentRow[]): string {
+  function field(value: string | null) {
+    if (!value) return ''
+    return /[,"\r\n]/.test(value) ? '"' + value.replaceAll('"', '""') + '"' : value
+  }
+  return [STUDENT_CSV_HEADER, ...records.map(row =>
+    [row.fullName, row.dateOfBirth, row.school, row.yearOfStudy, row.notes].map(field).join(',')
+  )].join('\n')
+}
+
 export function parseStudentCsv(text: string): ParsedStudentRow[] {
   const records: string[][] = []
   let cells: string[] = []

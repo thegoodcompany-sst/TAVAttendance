@@ -1,6 +1,6 @@
 import { Link } from '@/components/link'
 import { ArrowUpRight, ChevronDown } from 'lucide-react'
-import { getDailyAttendance, type DailyAttendancePoint } from '@/lib/queries/analytics'
+import type { DailyAttendancePoint } from '@/lib/queries/dashboard'
 
 const dateLabel = new Intl.DateTimeFormat('en-SG', { day: 'numeric', month: 'short', timeZone: 'Asia/Singapore' })
 
@@ -71,8 +71,7 @@ export function CheckInHistory({ days }: { days: DailyAttendancePoint[] }) {
   )
 }
 
-export async function RecentAttendance() {
-  const days = await getDailyAttendance(14)
+export function RecentAttendance({ days }: { days: DailyAttendancePoint[] }) {
   return (
     <section className="panel panel-body" aria-labelledby="recent">
       <div className="flex flex-wrap items-center justify-between gap-x-3">

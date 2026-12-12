@@ -50,7 +50,7 @@ class MainActivity : FragmentActivity() {
                 val authViewModel: AuthViewModel = viewModel()
                 val isLoading by authViewModel.isLoading.collectAsState()
                 val isAuthenticated by authViewModel.isAuthenticated.collectAsState()
-                val profile by authViewModel.currentProfile.collectAsState()
+                val profile = authViewModel.currentProfile.collectAsState().value
                 val profileError by authViewModel.profileError.collectAsState()
 
                 when {
@@ -78,8 +78,11 @@ class MainActivity : FragmentActivity() {
                     ) {
                         CircularProgressIndicator()
                     }
-                    else -> BiometricGate(onSignOut = { authViewModel.signOut() }) {
-                        when (signedInDestination(profile?.role)) {
+                    else -> BiometricGate(
+                        accountId = profile.id,
+                        onSignOut = { authViewModel.signOut() }
+                    ) {
+                        when (signedInDestination(profile.role)) {
                             SignedInDestination.Admin -> AdminApp(authViewModel = authViewModel)
                             SignedInDestination.Parent -> ParentDashboardScreen(authViewModel = authViewModel)
                             SignedInDestination.ArrivalStation -> ArrivalStationLockedScreen(

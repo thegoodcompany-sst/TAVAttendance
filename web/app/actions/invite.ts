@@ -1,6 +1,7 @@
 'use server'
 
 import 'server-only'
+import { revalidatePath } from 'next/cache'
 import { getDemoClient } from '@/lib/demo/state'
 import { requireAdmin } from '@/lib/admin'
 import { createAdminClient } from '@/lib/supabase/admin'
@@ -102,6 +103,7 @@ export async function inviteUser(
     return unconfirmedRole
   }
 
+  revalidatePath('/users')
   return { error: null }
 }
 
@@ -135,5 +137,6 @@ export async function removeUser(userId: string): Promise<{ error: string | null
   if (removal?.error !== null || removal.data?.user?.id !== userId) {
     return { error: 'Could not confirm removal. Refresh the list before trying again.' }
   }
+  revalidatePath('/users')
   return { error: null }
 }

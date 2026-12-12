@@ -1,12 +1,5 @@
 import { isTuitionDay, weekStartOf } from '../date'
 
-/** A PostgREST to-many count returns one aggregate row, including for zero matches. */
-export function embeddedCount(rows: Array<{ count: number }>): number {
-  const count = rows?.[0]?.count
-  if (!Number.isSafeInteger(count) || count < 0) throw new Error('Invalid attendance count')
-  return count
-}
-
 /** Anchor the whole chart to a single Singapore calendar date, even across midnight. */
 export function calendarWindow(today: string, days: number): string[] {
   const end = Date.parse(`${today}T00:00:00Z`)
@@ -28,7 +21,6 @@ export function countAttendanceStatuses(statuses: Array<string | null | undefine
   return { present, late }
 }
 
-/** Tuition-day filter used by daily/monthly/weekly analytics. */
 export function filterDatesByTuitionDay(
   dates: string[],
   testMode: boolean,

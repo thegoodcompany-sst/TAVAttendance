@@ -2272,6 +2272,7 @@ final class RosterReplayTests: XCTestCase {
         let owner = UUID(), session = UUID(), student = UUID()
         let locked = PendingAttendanceStore(testDefaults: defaults, encryptionKey: nil)
         locked.activateOwner(owner)
+        XCTAssertFalse(locked.mayHaveUnsyncedMarks)
         XCTAssertFalse(locked.add(ownerUserId: owner, sessionId: session, studentId: student,
                                   status: .late, notes: nil, observedMarkedAt: nil))
         XCTAssertNil(defaults.object(forKey: "pendingAttendance"))
@@ -2285,6 +2286,7 @@ final class RosterReplayTests: XCTestCase {
         let record = try XCTUnwrap(PendingAttendanceQueueCodec.decode(plaintext, expectedOwnerUserId: owner)?.first)
 
         locked.activateOwner(owner)
+        XCTAssertTrue(locked.mayHaveUnsyncedMarks)
         XCTAssertThrowsError(try locked.checkSessionEnd(ownerUserId: owner, sessionId: session)) { error in
             XCTAssertEqual(error as? PendingAttendanceStore.SessionEndBlocked, .unavailable)
         }
@@ -2345,7 +2347,9 @@ final class RosterReplayTests: XCTestCase {
         XCTAssertFalse(newer.needsReconciliation)
         XCTAssertNil(try XCTUnwrap(newer.byStudent[student]).status)
         let clear = try XCTUnwrap(store.allPending(ownerUserId: owner).first)
+        XCTAssertTrue(store.mayHaveUnsyncedMarks)
         store.markSynced(ownerUserId: owner, clientMutationIds: [clear.clientMutationId])
+        XCTAssertFalse(store.mayHaveUnsyncedMarks)
         try store.checkSessionEnd(ownerUserId: owner, sessionId: session)
         XCTAssertFalse(store.marks(ownerUserId: owner, sessionId: session).hasPending)
 

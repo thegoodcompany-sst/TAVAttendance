@@ -80,10 +80,11 @@ internal enum class SessionEndResult { ENDED, PENDING, UNAVAILABLE }
 
 internal object SessionAttendanceDataSource {
     private val db get() = SupabaseClient.client
+    private val sessionListColumns = Columns.raw("id,class_id,session_date,topic,started_at,ended_at")
     private val sessionColumns = Columns.type<Session>()
 
-    suspend fun fetchSessions(classId: String): List<Session> =
-        db.from("sessions").select(sessionColumns) {
+    suspend fun fetchSessions(classId: String, client: Supabase = db): List<Session> =
+        client.from("sessions").select(sessionListColumns) {
             filter { eq("class_id", classId) }
             order("session_date", Order.DESCENDING)
         }.decodeList<Session>()
@@ -152,8 +153,8 @@ internal object SessionAttendanceDataSource {
         put("sub_tutor_id", subTutorId?.let(::JsonPrimitive) ?: JsonNull)
     }).decodeSingle<Session>()
 
-    suspend fun fetchSession(id: String): Session? =
-        db.from("sessions").select(sessionColumns) {
+    suspend fun fetchSession(id: String, client: Supabase = db): Session? =
+        client.from("sessions").select(sessionColumns) {
             filter { eq("id", id) }
         }.decodeList<Session>().firstOrNull()
 

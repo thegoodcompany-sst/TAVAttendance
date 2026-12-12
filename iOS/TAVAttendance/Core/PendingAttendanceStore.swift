@@ -365,6 +365,11 @@ final class PendingAttendanceStore: ObservableObject {
     @Published private var markIndex = RosterPendingMarks.Index()
     let replayTasks = AttendanceReplayTasks()
 
+    // A locked or unreadable queue still needs a warning before sign-out.
+    var mayHaveUnsyncedMarks: Bool {
+        markIndex.hasPending || defaults.object(forKey: key) != nil
+    }
+
     func marks(ownerUserId: UUID?, sessionId: UUID) -> RosterPendingMarks {
         guard let ownerUserId, ownerUserId == activeOwnerUserId else {
             return RosterPendingMarks.Index().marks(sessionId: sessionId)
@@ -455,8 +460,13 @@ final class PendingAttendanceStore: ObservableObject {
     }
 
     private func save(ownerUserId: UUID, records: [PendingAttendanceRecord]) -> Bool {
-        guard activeOwnerUserId == ownerUserId,
-              let plaintext = PendingAttendanceQueueCodec.encode(
+        guard activeOwnerUserId == ownerUserId else { return false }
+        if records.isEmpty {
+            defaults.removeObject(forKey: key)
+            markIndex = .init()
+            return true
+        }
+        guard let plaintext = PendingAttendanceQueueCodec.encode(
                 ownerUserId: ownerUserId,
                 records: records
               ),

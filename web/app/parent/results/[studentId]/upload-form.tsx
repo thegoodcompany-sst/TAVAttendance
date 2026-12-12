@@ -1,7 +1,6 @@
 'use client'
 
 import { useRef, useState, useTransition } from 'react'
-import { useRouter } from 'next/navigation'
 import { Upload } from 'lucide-react'
 import {
   finalizeResultSlipUpload,
@@ -26,7 +25,6 @@ function examDetails(formData: FormData) {
 }
 
 export function UploadForm({ studentId }: { studentId: string }) {
-  const router = useRouter()
   const formRef = useRef<HTMLFormElement>(null)
   const attempt = useRef<{
     file: File
@@ -144,7 +142,6 @@ export function UploadForm({ studentId }: { studentId: string }) {
           setMetadataLocked(false)
           formRef.current?.reset()
           setSaved(true)
-          router.refresh()
         }
       } catch {
         setError('Could not complete the upload. Please try again to resume it.')

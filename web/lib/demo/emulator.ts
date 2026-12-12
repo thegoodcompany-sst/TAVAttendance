@@ -7,7 +7,7 @@
  */
 import { NRIC_RE } from '../privacy'
 import { isBirthDate, isTuitionDay, weekStartOf } from '../date'
-import { attendancePct } from '../queries/analytics-helpers'
+import { attendancePct, calendarWindow, filterDatesByTuitionDay } from '../queries/analytics-helpers'
 import { emptyJournal, recordChange, canPersistJournal, type DemoJournal } from './journal'
 import { validDemoId, validDemoTables } from './journal-validation'
 import { DEMO_USER_ID, DEMO_EMAIL } from './constants'
@@ -877,7 +877,81 @@ const attendanceTrends: RpcHandler = (db, { p_today, p_weeks, p_monthly }) => {
   })
 }
 
+function tuitionSessions(db: DemoDatabase, dates: Set<string>) {
+  const classes = new Map(readTable(db, 'classes').filter(c => !c.is_study_space).map(c => [c.id, c]))
+  return readTable(db, 'sessions').flatMap(session => {
+    if (!dates.has(String(session.session_date))) return []
+    const course = classes.get(String(session.class_id))
+    return course ? [{ session, course }] : []
+  })
+}
+
+function rosterForDate(db: DemoDatabase, tuition: ReturnType<typeof tuitionSessions>, date: string) {
+  const sessions = []
+  const rank: Record<string, number> = { late: 3, present: 2, absent: 1 }
+  const merged = new Map<string, DemoRow>()
+  for (const { session, course } of tuition) {
+    if (session.session_date !== date) continue
+    const roster = rosterFor(db, session.id, 'active') ?? []
+    sessions.push({ session, course, totalEnrolled: roster.length })
+    const className = String(course.name ?? 'Class')
+    for (const r of roster) {
+      const prev = merged.get(r.student_id as string)
+      if (!prev) {
+        merged.set(r.student_id as string, { id: r.student_id as string, student_id: r.student_id, full_name: r.full_name, class_names: [className], status: r.status, marked_at: r.marked_at })
+      } else {
+        (prev.class_names as string[]).push(className)
+        if (r.status && (!prev.status || rank[r.status as string] > rank[prev.status as string])) prev.status = r.status
+        if (r.marked_at && (!prev.marked_at || String(r.marked_at) > String(prev.marked_at))) prev.marked_at = r.marked_at
+      }
+    }
+  }
+  return { roster: [...merged.values()], sessions }
+}
+
+function dashboardCounts(rows: DemoRow[], total: number) {
+  const presentCount = rows.filter(row => row.status === 'present').length
+  const lateCount = rows.filter(row => row.status === 'late').length
+  const absentCount = rows.filter(row => row.status === 'absent').length
+  return { presentCount, lateCount, absentCount, notHereCount: Math.max(0, total - presentCount - lateCount - absentCount) }
+}
+
+const staffDashboard: RpcHandler = (db, { p_date }) => {
+  const timestamp = Date.parse(`${p_date}T00:00:00Z`)
+  if (!Number.isFinite(timestamp) || new Date(timestamp).toISOString().slice(0, 10) !== p_date) {
+    return fail('invalid dashboard date', '22023')
+  }
+  const flags = new Set(readTable(db, 'feature_flags').filter(row => row.enabled === true).map(row => row.key))
+  const showNotes = flags.has('session_notes')
+  const dates = filterDatesByTuitionDay(calendarWindow(p_date, 14), flags.has('test_mode'))
+  const history = dates.map(date => ({ date, present: 0, late: 0 }))
+  const days = new Map(history.map(day => [day.date, day]))
+  const tuition = tuitionSessions(db, new Set([...dates, p_date]))
+  const { roster, sessions } = rosterForDate(db, tuition, p_date)
+  const sessionDates = new Map(tuition.map(({ session }) => [session.id, String(session.session_date)]))
+  const marks = new Map(sessions.map(({ session }) => [session.id, [] as DemoRow[]]))
+  for (const mark of readTable(db, 'attendance_records')) {
+    const id = String(mark.session_id)
+    marks.get(id)?.push(mark)
+    const day = days.get(sessionDates.get(id) ?? '')
+    if (day && (mark.status === 'present' || mark.status === 'late')) day[mark.status]++
+  }
+  return ok({
+    counts: { totalExpected: roster.length, ...dashboardCounts(roster, roster.length) },
+    sessions: sessions.sort((a, b) => compare(a.course.schedule_time, b.course.schedule_time)
+      || compare(a.course.name, b.course.name) || compare(a.session.id, b.session.id))
+      .map(({ session, course, totalEnrolled }) => ({
+        sessionId: session.id, className: course.name, scheduleTime: course.schedule_time ?? '',
+        ...dashboardCounts(marks.get(session.id)!, totalEnrolled), totalEnrolled,
+        closed: session.ended_at != null, notes: showNotes ? session.notes ?? null : null,
+      })),
+    history,
+    showNotes,
+  })
+}
+
 const READ_RPCS: Record<string, RpcHandler> = {
+  get_staff_dashboard: staffDashboard,
   get_attendance_trends: attendanceTrends,
   get_my_classes: db => ok(
     readTable(db, 'classes')
@@ -916,24 +990,8 @@ const READ_RPCS: Record<string, RpcHandler> = {
     }))
   },
   get_roster_for_date: (db, a) => {
-    const classes = new Map(readTable(db, 'classes').map(c => [c.id, c]))
-    const sessions = readTable(db, 'sessions').filter(s => s.session_date === a.p_date && !classes.get(s.class_id as string)?.is_study_space)
-    const rank: Record<string, number> = { late: 3, present: 2, absent: 1 }
-    const merged = new Map<string, DemoRow>()
-    for (const session of sessions) {
-      for (const r of rosterFor(db, session.id as string, 'active') ?? []) {
-        const className = String(classes.get(session.class_id as string)?.name ?? 'Class')
-        const prev = merged.get(r.student_id as string)
-        if (!prev) {
-          merged.set(r.student_id as string, { id: r.student_id as string, student_id: r.student_id, full_name: r.full_name, class_names: [className], status: r.status, marked_at: r.marked_at })
-        } else {
-          (prev.class_names as string[]).push(className)
-          if (r.status && (!prev.status || rank[r.status as string] > rank[prev.status as string])) prev.status = r.status
-          if (r.marked_at && (!prev.marked_at || String(r.marked_at) > String(prev.marked_at))) prev.marked_at = r.marked_at
-        }
-      }
-    }
-    return ok([...merged.values()].sort((x, y) => String(x.full_name).localeCompare(String(y.full_name))))
+    const { roster } = rosterForDate(db, tuitionSessions(db, new Set([a.p_date])), a.p_date)
+    return ok(roster.sort((x, y) => String(x.full_name).localeCompare(String(y.full_name))))
   },
   export_student_personal_data: (db, a) => {
     const student = readTable(db, 'students').find(s => s.id === a.p_student_id)

@@ -19,15 +19,28 @@ DECLARE
     mark_guard CONSTANT REGPROCEDURE := 'public.check_attendance_dismissal()'::REGPROCEDURE;
     health CONSTANT REGPROCEDURE := 'public.get_health_metrics(date,timestamptz)'::REGPROCEDURE;
     trends CONSTANT REGPROCEDURE := 'public.get_attendance_trends(date,integer,boolean)'::REGPROCEDURE;
+    dashboard CONSTANT REGPROCEDURE := 'public.get_staff_dashboard(date)'::REGPROCEDURE;
+    editor CONSTANT REGPROCEDURE := 'public.update_retrospective_session(uuid,text,text,uuid)'::REGPROCEDURE;
     body TEXT;
 BEGIN
-    SELECT LOWER(prosrc) INTO STRICT body FROM pg_proc WHERE oid = trends AND NOT prosecdef AND provolatile = 's';
-    ASSERT body LIKE '%public.is_admin() is not true%'
-        AND body LIKE '%not c.is_study_space%'
-        AND has_function_privilege('authenticated', trends, 'EXECUTE')
-        AND NOT has_function_privilege('anon', trends, 'EXECUTE')
-        AND NOT has_function_privilege('service_role', trends, 'EXECUTE'),
-        'attendance trends visibility or privileges drifted';
+    SELECT LOWER(prosrc) INTO STRICT body FROM pg_proc WHERE oid = editor AND prosecdef AND provolatile = 'v';
+    ASSERT body LIKE '%is_feature_enabled(''retrospective_sessions'') is not true%'
+        AND body LIKE '%not c.is_study_space%is_admin()%is_tutor()%tutor_owns_class%'
+        AND body LIKE '%is_feature_enabled(''session_notes'') is true%if v_write_notes then%'
+        AND body LIKE '%app.session_note_write%else%v_session.notes := null%'
+        AND has_function_privilege('authenticated', editor, 'EXECUTE')
+        AND NOT has_function_privilege('anon', editor, 'EXECUTE')
+        AND NOT has_function_privilege('service_role', editor, 'EXECUTE'),
+        'past session editor authority or hidden note handling drifted';
+    FOREACH rpc IN ARRAY ARRAY[trends, dashboard] LOOP
+        SELECT LOWER(prosrc) INTO STRICT body FROM pg_proc WHERE oid = rpc AND NOT prosecdef AND provolatile = 's';
+        ASSERT body LIKE '%public.is_admin() is not true%'
+            AND body LIKE '%not c.is_study_space%'
+            AND has_function_privilege('authenticated', rpc, 'EXECUTE')
+            AND NOT has_function_privilege('anon', rpc, 'EXECUTE')
+            AND NOT has_function_privilege('service_role', rpc, 'EXECUTE'),
+            format('attendance report visibility or privileges drifted for %s', rpc);
+    END LOOP;
     SELECT LOWER(prosrc) INTO STRICT body FROM pg_proc WHERE oid = health AND NOT prosecdef AND provolatile = 's';
     ASSERT body LIKE '%public.is_admin() is not true%'
         AND has_function_privilege('authenticated', health, 'EXECUTE')
@@ -415,6 +428,7 @@ BEGIN
         'substitute authorization is not actor/time bounded';
     ASSERT (
         SELECT LOWER(qual) LIKE '%substitute_covers_session%'
+           AND LOWER(qual) LIKE '%is_tutor()%sub_tutor_id%auth.uid()%'
         FROM pg_policies
         WHERE schemaname = 'public'
           AND tablename = 'sessions'
@@ -422,6 +436,8 @@ BEGIN
     ), 'substitute session reads are not time bounded';
     ASSERT (
         SELECT LOWER(qual) LIKE '%substitute_covers_session%'
+           AND LOWER(qual) LIKE '%is_tutor()%sub_tutor_id%auth.uid()%'
+           AND LOWER(qual) LIKE '%student_is_enrolled_for_session%'
            AND LOWER(with_check) LIKE '%substitute_covers_session%'
            AND LOWER(with_check) LIKE '%student_is_enrolled_for_session%'
         FROM pg_policies
@@ -429,6 +445,16 @@ BEGIN
           AND tablename = 'attendance_records'
           AND policyname = 'substitute_can_mark_attendance'
     ), 'substitute attendance access is unbounded or not class-enrollment bound';
+    ASSERT (
+        SELECT LOWER(qual) LIKE '%is_tutor()%join enrollments%student_id = attendance_records.student_id%'
+           AND LOWER(qual) LIKE '%class_tutor_assignments%auth.uid()%tutor_owns_class%'
+           AND LOWER(qual) LIKE '%enrolled_at%asia/singapore%<= s.session_date%unenrolled_at%asia/singapore%>= s.session_date%'
+           AND LOWER(with_check) LIKE '%is_tutor()%tutor_owns_class%student_is_enrolled_for_session%'
+        FROM pg_policies
+        WHERE schemaname = 'public'
+          AND tablename = 'attendance_records'
+          AND policyname = 'attendance_records: tutor reads/writes their sessions'
+    ), 'tutor attendance access is missing the assignment or enrolment checks';
     ASSERT POSITION('substitute_covers_session' IN v_get_my_classes) > 0
        AND POSITION('tutor_owns_class' IN v_get_my_classes) > 0
        AND POSITION('not c.is_study_space' IN v_get_my_classes) > 0

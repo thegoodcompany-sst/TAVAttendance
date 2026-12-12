@@ -28,10 +28,7 @@ export function NewStudentForm({ returnPath = '/students' }: { returnPath?: stri
           notes: field('notes'),
         }, consent)
         if (error) setError(error)
-        else {
-          router.push(returnPath)
-          router.refresh()
-        }
+        else router.push(returnPath)
       } catch {
         setError('We couldn’t confirm the save. Check the student list before trying again.')
       }
