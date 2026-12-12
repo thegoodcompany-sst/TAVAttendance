@@ -129,6 +129,20 @@ async function checkPage(page, title) {
   assert.deepEqual(issues, [])
 }
 
+async function checkScriptSize(page, t) {
+  const { pathname, sizes } = await page.evaluate(() => ({
+    pathname: location.pathname,
+    sizes: performance.getEntriesByType('resource')
+      .filter(entry => /\.m?js$/i.test(new URL(entry.name).pathname))
+      .map(entry => entry.encodedBodySize),
+  }))
+  assert.ok(sizes.length && sizes.every(size => size > 0), `Missing script sizes on ${pathname}`)
+  const bytes = sizes.reduce((total, size) => total + size, 0)
+  t.diagnostic(`${pathname} loaded ${bytes} compressed JavaScript bytes`)
+  // Half the previous median cold script payload across these seven routes.
+  assert.ok(bytes <= 174 * 1024, `${pathname} loaded ${bytes} bytes of scripts (limit 174 KiB)`)
+}
+
 test('the production build includes the feature controls and data export', async () => {
   const routes = Object.values(JSON.parse(await readFile('.next/app-path-routes-manifest.json', 'utf8')))
   for (const path of ['/feature-flags', '/api/export']) assert.ok(routes.includes(path), path)
@@ -160,6 +174,7 @@ test('the built app works with a keyboard and a narrow screen using only demo da
 
   await page.goto(origin + '/login')
   await checkPage(page, 'Sign in')
+  await checkScriptSize(page, t)
   assert.equal(await page.evaluate(() => performance.getEntriesByType('resource').some(e => /arrival.*\.avif/.test(e.name))), false)
   const email = page.getByRole('textbox', { name: 'Email address' })
   await email.fill('volunteer@example.invalid')
@@ -218,6 +233,13 @@ test('the built app works with a keyboard and a narrow screen using only demo da
   await button('Mark Nick Chan Present').waitFor()
 
   await checkImport(page, origin)
+  // Playwright's request routing disables the HTTP cache for these direct visits.
+  for (const path of ['/', '/students', '/overview', '/analytics', '/mobile/classes', '/mobile/sign-in']) {
+    const response = await page.goto(origin + path)
+    assert.equal(response.status(), 200)
+    assert.equal(page.url(), origin + path)
+    await checkScriptSize(page, t)
+  }
   await checkLongRegister(page, origin)
   await button('Sign out').click()
   await page.waitForURL(origin + '/login')
