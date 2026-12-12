@@ -1,6 +1,7 @@
 -- Behaviour checks for migration 037. Runs against a locally reset/seeded DB.
 -- Run: psql "$DB_URL" -v ON_ERROR_STOP=1 -f supabase/tests/retrospective_sessions_test.sql
 BEGIN;
+SET LOCAL plpgsql.check_asserts = on;
 
 CREATE FUNCTION pg_temp.as_user(p_user UUID)
 RETURNS VOID LANGUAGE SQL AS $$
@@ -195,6 +196,50 @@ SELECT pg_temp.as_user('00000000-0000-0000-0000-000000000003');
 SELECT pg_temp.expect_error(
     $$SELECT get_retrospective_session_roster('37000000-0000-0000-0000-000000000030')$$,
     'not authorized');
+
+DO $$
+DECLARE
+    past CONSTANT UUID := '37000000-0000-0000-0000-000000000030';
+    admin CONSTANT UUID := '00000000-0000-0000-0000-000000000001';
+    assigned CONSTANT UUID := '00000000-0000-0000-0000-000000000002';
+    unrelated CONSTANT UUID := '37000000-0000-0000-0000-000000000004';
+    saved sessions;
+BEGIN
+    SET LOCAL ROLE authenticated;
+    PERFORM pg_temp.as_user(admin);
+    PERFORM update_retrospective_session(past, 'Week one', 'Original', NULL);
+    RESET ROLE;
+    UPDATE feature_flags SET enabled = FALSE WHERE key = 'session_notes';
+    SET LOCAL ROLE authenticated;
+    PERFORM pg_temp.as_user(assigned);
+    saved := update_retrospective_session(past, '  Revised  ', NULL, unrelated);
+    ASSERT saved.topic = 'Revised' AND saved.sub_tutor_id = unrelated AND saved.notes IS NULL,
+        'topic or substitute edit failed, or hidden note returned';
+    ASSERT (SELECT notes = 'Original' FROM sessions WHERE id = past), 'hidden note erased by null';
+    PERFORM update_retrospective_session(past, 'Again', '   ', NULL);
+    PERFORM pg_temp.expect_error(
+        FORMAT('SELECT update_retrospective_session(%L, NULL, %L, NULL)', past, 'Changed'), 'notes are disabled');
+    PERFORM pg_temp.as_user(unrelated);
+    PERFORM pg_temp.expect_error(
+        FORMAT('SELECT update_retrospective_session(%L, NULL, NULL, NULL)', past), 'not authorized');
+    PERFORM pg_temp.as_user('00000000-0000-0000-0000-000000000003');
+    PERFORM pg_temp.expect_error(
+        FORMAT('SELECT update_retrospective_session(%L, NULL, NULL, NULL)', past), 'not authorized');
+    RESET ROLE;
+    ASSERT (SELECT topic = 'Again' AND notes = 'Original' FROM sessions WHERE id = past),
+        'blank or rejected edit overwrote stored note';
+
+    UPDATE feature_flags SET enabled = TRUE WHERE key = 'session_notes';
+    SET LOCAL ROLE authenticated;
+    PERFORM pg_temp.as_user(assigned);
+    saved := update_retrospective_session(past, 'Updated', '  New note  ', NULL);
+    ASSERT saved.notes = 'New note', 'enabled note edit failed';
+    saved := update_retrospective_session(past, 'Updated', NULL, NULL);
+    ASSERT saved.notes IS NULL AND (SELECT notes IS NULL FROM sessions WHERE id = past),
+        'enabled note clear failed';
+    RESET ROLE;
+END;
+$$;
 
 DO $$ BEGIN RAISE NOTICE 'retrospective_sessions_test: all assertions passed'; END $$;
 ROLLBACK;

@@ -25,6 +25,8 @@
   before clearing attendance or marking the child absent. Closed classes
   stay visible on the kiosk with sign-in disabled.
   Long web registers load in batches and keep scrolling after rapid jumps.
+  Editing a past class while session notes are disabled preserves the stored
+  note. Android loads the note and substitute details when a class is opened.
   Dismissal notices, acknowledgements and family disclosures omit Study Space.
 - iOS and Android load eligible kiosk classes and rosters together. The kiosk
   stays online-only. Android now confirms corrections to On Time. Native
@@ -55,7 +57,7 @@
 - Updated web dependencies, Android build tools and iPad build checks.
   CI now checks access rules, migrations, client boundaries, release inputs,
   browser behavior, and races between attendance updates and class closure.
-  The rollout of 062–074 and device checks are tracked in [HUMANS.md](HUMANS.md).
+  The rollout of 062–075 and device checks are tracked in [HUMANS.md](HUMANS.md).
 
 ## 1.1.3 — 2026-08-17
 

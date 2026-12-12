@@ -20,8 +20,18 @@ DECLARE
     health CONSTANT REGPROCEDURE := 'public.get_health_metrics(date,timestamptz)'::REGPROCEDURE;
     trends CONSTANT REGPROCEDURE := 'public.get_attendance_trends(date,integer,boolean)'::REGPROCEDURE;
     dashboard CONSTANT REGPROCEDURE := 'public.get_staff_dashboard(date)'::REGPROCEDURE;
+    editor CONSTANT REGPROCEDURE := 'public.update_retrospective_session(uuid,text,text,uuid)'::REGPROCEDURE;
     body TEXT;
 BEGIN
+    SELECT LOWER(prosrc) INTO STRICT body FROM pg_proc WHERE oid = editor AND prosecdef AND provolatile = 'v';
+    ASSERT body LIKE '%is_feature_enabled(''retrospective_sessions'') is not true%'
+        AND body LIKE '%not c.is_study_space%is_admin()%is_tutor()%tutor_owns_class%'
+        AND body LIKE '%is_feature_enabled(''session_notes'') is true%if v_write_notes then%'
+        AND body LIKE '%app.session_note_write%else%v_session.notes := null%'
+        AND has_function_privilege('authenticated', editor, 'EXECUTE')
+        AND NOT has_function_privilege('anon', editor, 'EXECUTE')
+        AND NOT has_function_privilege('service_role', editor, 'EXECUTE'),
+        'past session editor authority or hidden note handling drifted';
     FOREACH rpc IN ARRAY ARRAY[trends, dashboard] LOOP
         SELECT LOWER(prosrc) INTO STRICT body FROM pg_proc WHERE oid = rpc AND NOT prosecdef AND provolatile = 's';
         ASSERT body LIKE '%public.is_admin() is not true%'
