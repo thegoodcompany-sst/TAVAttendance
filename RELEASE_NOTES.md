@@ -29,6 +29,9 @@
   bar above the keyboard. Long names have room above the attendance buttons.
   The dismissal prompt counts only eligible students.
   Students whose attendance or dismissal failed to save stay selected for review.
+  Changing accounts or backgrounding the app invalidates unfinished unlocks.
+  Queue tests exercise encrypted storage even on unsigned iOS simulators.
+  Class history loads teacher names only when a substitute or picker needs them.
 - Android keeps unsent messages and result drafts on screen when a save
   cannot be confirmed. Refresh before retrying to avoid duplicates.
   Sign-in blocks duplicate submissions and saves credentials off the UI

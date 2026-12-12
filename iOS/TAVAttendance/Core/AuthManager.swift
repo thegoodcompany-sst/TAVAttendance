@@ -1,6 +1,29 @@
 import SwiftUI
 import Supabase
 
+struct DeviceAccess {
+    let sessionID = UUID()
+    private(set) var isUnlocked = false
+    private(set) var attempt: UUID?
+
+    mutating func beginUnlock(for session: UUID) -> UUID? {
+        guard session == sessionID, !isUnlocked, attempt == nil else { return nil }
+        attempt = UUID()
+        return attempt
+    }
+
+    mutating func finishUnlock(_ request: UUID, granted: Bool) {
+        guard attempt == request else { return }
+        attempt = nil
+        isUnlocked = granted
+    }
+
+    mutating func lock() {
+        attempt = nil
+        isUnlocked = false
+    }
+}
+
 @MainActor
 final class AuthManager: ObservableObject {
     enum ProfileRecovery { case verifying, unavailable }
@@ -9,8 +32,7 @@ final class AuthManager: ObservableObject {
     @Published var currentProfile: Profile? = nil
     @Published var isLoading = true
     @Published private(set) var profileRecovery: ProfileRecovery?
-    /// Changes whenever demo data is (re)seeded so the signed-in UI rebuilds and reloads.
-    @Published private(set) var demoDataGeneration = UUID()
+    @Published private(set) var deviceAccess = DeviceAccess()
 
     private let supabase = SupabaseManager.shared.client
     private var sessionUserId: UUID?
@@ -40,6 +62,18 @@ final class AuthManager: ObservableObject {
     /// Upper bound on the launch spinner while waiting for Supabase's initial session.
     static let launchSpinnerTimeoutNanoseconds: UInt64 = 3_000_000_000
 
+    func unlockDevice(for session: UUID) async {
+        guard !Task.isCancelled, isAuthenticated, !DemoMode.isActive,
+              let request = deviceAccess.beginUnlock(for: session) else { return }
+        let granted = await Biometrics.authenticate(reason: "Unlock TAVA Attendance")
+        deviceAccess.finishUnlock(request, granted: granted && !Task.isCancelled)
+    }
+
+    func lockDevice() {
+        deviceAccess.lock()
+        KioskSecurityState.shared.relockIfConfigured()
+    }
+
     // MARK: - On-device demo mode
 
     /// Switches to the seeded on-device demo. No Supabase call is made.
@@ -55,7 +89,7 @@ final class AuthManager: ObservableObject {
         FeatureFlagStore.shared.applyDemoFlags()
         Analytics.shared.setProfile(DemoMode.profile)
         currentProfile = DemoMode.profile
-        demoDataGeneration = UUID()
+        deviceAccess = DeviceAccess()
         isAuthenticated = true
         isLoading = false
     }
@@ -67,7 +101,7 @@ final class AuthManager: ObservableObject {
         PendingAttendanceStore.shared.activateOwner(DemoMode.userId)
         DemoStore.shared.reset()
         DemoMode.resetKiosk()
-        demoDataGeneration = UUID()
+        deviceAccess = DeviceAccess()
     }
 
     private func exitDemoMode() {
@@ -91,6 +125,10 @@ final class AuthManager: ObservableObject {
     }
 
     private func clearProfile() {
+        // Keep a cold-launch kiosk intent, but never inherit a previous user's tab or unlock.
+        if currentProfile != nil { KioskRouter.shared.selectedTab = .classes }
+        KioskSecurityState.shared.revoke()
+        deviceAccess = DeviceAccess()
         isAuthenticated = false
         currentProfile = nil
         Analytics.shared.setProfile(nil)

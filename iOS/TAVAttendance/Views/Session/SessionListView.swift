@@ -20,6 +20,8 @@ struct SessionListView: View {
     @EnvironmentObject private var featureFlags: FeatureFlagStore
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @State private var sessions: [Session] = []
+    @State private var sessionReload = 0
+    @State private var reloadAfterAction = false
     @State private var isLoading = true
     @State private var isStartingClass = false
     @State private var isEndingClass = false
@@ -38,10 +40,19 @@ struct SessionListView: View {
     @State private var punctuality: PunctualitySummary? = nil
 
     // Substitution
-    @State private var tutors: [Profile] = []
+    @State private var tutors: [Profile]?
+    @State private var tutorLoadFailed = false
+    @State private var tutorRetry = 0
     @State private var sessionForSubstitute: Session? = nil
 
     private var isAdmin: Bool { authManager.currentProfile?.role == "admin" }
+
+    private var needsTutors: Bool {
+        guard tavClass.canManageSessions == true, tutors == nil else { return false }
+        if showingPastSessionForm || sessionForSubstitute != nil { return true }
+        let today = todayDateString()
+        return sessions.contains { $0.subTutorId != nil && $0.sessionDate < today }
+    }
 
     private let dateFormatter: DateFormatter = {
         let f = DateFormatter(); f.dateFormat = "yyyy-MM-dd"
@@ -80,7 +91,7 @@ struct SessionListView: View {
                 } description: {
                     Text("Check your connection and try again.")
                 } actions: {
-                    Button("Retry") { Task { await loadSessions() } }
+                    Button("Retry") { sessionReload += 1 }
                 }
             } else {
                 let today = todayDateString()
@@ -120,6 +131,7 @@ struct SessionListView: View {
                         }
                     } else {
                         Section("Past Sessions") {
+                            if tutorLoadFailed && needsTutors { tutorStatus }
                             ForEach(pastSessions) { session in
                                 Button {
                                     route = .detail(session)
@@ -172,7 +184,7 @@ struct SessionListView: View {
                 SessionDetailView(session: s, tavClass: tavClass)
             case .edit(let s):
                 HistoricalSessionEditorView(session: s, tavClass: tavClass) { _ in
-                    Task { await loadSessions() }
+                    sessionReload += 1
                 }
             case nil:
                 EmptyView()
@@ -212,32 +224,33 @@ struct SessionListView: View {
         }
         .sheet(isPresented: $showingPastSessionForm) {
             PastSessionFormView(
-                tavClass: tavClass, sessions: sessions, tutors: tutors,
+                tavClass: tavClass, sessions: sessions, tutors: tutors ?? [],
                 onCreated: { session in
                     route = .edit(session)
-                    Task { await loadSessions() }
+                    sessionReload += 1
                 },
                 onExisting: { session in route = .edit(session) })
+            .safeAreaInset(edge: .bottom) { tutorStatus }
         }
         .sheet(item: $sessionForSubstitute) { session in
-            SubstituteTutorSheet(session: session, tutors: tutors) {
-                Task { await loadSessions() }
+            SubstituteTutorSheet(session: session, tutors: tutors ?? []) {
+                sessionReload += 1
             }
+            .safeAreaInset(edge: .bottom) { tutorStatus }
         }
-        // loadSessions on every appear so the today-section updates after popping from RosterView
-        .onAppear {
-            Task { await loadSessions() }
+        // Also refresh on return from the roster. Leaving the list cancels stale reads.
+        .task(id: sessionReload) { [sessionReload] in
+            await loadSessions(request: sessionReload)
         }
         .task {
-            if tavClass.canManageSessions == true {
-                async let summary: Void = loadPunctuality()
-                async let teachers: Void = loadTutors()
-                _ = await (summary, teachers)
-            }
+            if tavClass.canManageSessions == true { await loadPunctuality() }
+        }
+        .task(id: needsTutors ? tutorRetry : nil) {
+            if needsTutors { await loadTutors() }
         }
         .errorAlert(error: $error)
         .errorAlertWithRetry(error: $loadError) {
-            Task { await loadSessions() }
+            sessionReload += 1
         }
     }
 
@@ -343,6 +356,18 @@ struct SessionListView: View {
 
     // MARK: - Subviews
 
+    @ViewBuilder
+    private var tutorStatus: some View {
+        if needsTutors {
+            if tutorLoadFailed {
+                Button("Retry Loading Tutors") { tutorRetry += 1 }
+                    .padding()
+            } else {
+                ProgressView("Loading tutors…").padding()
+            }
+        }
+    }
+
     private func statCol(_ title: String, value: String, color: Color) -> some View {
         VStack(spacing: 2) {
             Text(value)
@@ -362,7 +387,7 @@ struct SessionListView: View {
                 Text(formattedDate(session.sessionDate)).font(.headline)
                 Spacer()
                 if let subId = session.subTutorId,
-                   let tutor = tutors.first(where: { $0.id == subId }) {
+                   let tutor = tutors?.first(where: { $0.id == subId }) {
                     Text("Sub: \(tutor.fullName.split(separator: " ").first.map(String.init) ?? tutor.fullName)")
                         .font(.caption2)
                         .padding(.horizontal, 6)
@@ -388,18 +413,35 @@ struct SessionListView: View {
 
     // MARK: - Actions
 
-    private func loadSessions() async {
-        let service = AttendanceService.shared
+    private var currentOwner: UUID? {
+        guard let owner = authManager.currentProfile?.id,
+              owner == AttendanceService.shared.currentUserId else { return nil }
+        return owner
+    }
+
+    private func isCurrent(_ owner: UUID, _ accessID: UUID) -> Bool {
+        !Task.isCancelled && owner == currentOwner && accessID == authManager.deviceAccess.sessionID
+    }
+
+    private func loadSessions(request: Int) async {
+        guard !Task.isCancelled, request == sessionReload else { return }
+        guard !isStartingClass, !isEndingClass else {
+            reloadAfterAction = true
+            return
+        }
         isLoading = true
-        defer { isLoading = false }
+        defer {
+            if !Task.isCancelled && request == sessionReload { isLoading = false }
+        }
+        guard let owner = currentOwner else {
+            sessionsLoadFailed = true
+            loadError = AppError("Failed to load sessions")
+            return
+        }
+        let accessID = authManager.deviceAccess.sessionID
         do {
-            guard let owner = authManager.currentProfile?.id, owner == service.currentUserId else {
-                throw AttendanceService.SessionError.unavailable
-            }
-            let loaded = try await service.fetchSessions(for: tavClass.id)
-            guard owner == authManager.currentProfile?.id, owner == service.currentUserId else {
-                throw AttendanceService.SessionError.unavailable
-            }
+            let loaded = try await AttendanceService.shared.fetchSessions(for: tavClass.id)
+            guard request == sessionReload, isCurrent(owner, accessID) else { return }
             sessions = loaded
             sessionEndNotice = nil
             sessionsLoadFailed = false
@@ -410,14 +452,16 @@ struct SessionListView: View {
                 await perform(.end(session), automatic: true)
             }
         } catch {
+            guard request == sessionReload, isCurrent(owner, accessID) else { return }
             sessionsLoadFailed = true
             loadError = AppError("Failed to load sessions", underlyingError: error)
         }
     }
 
     private func perform(_ action: AttendanceService.TodaySessionAction, automatic: Bool = false) async {
-        guard !isStartingClass, !isEndingClass, tavClass.canOperateTodaySession == true,
-              let owner = authManager.currentProfile?.id else { return }
+        guard !Task.isCancelled, automatic || !isLoading, !isStartingClass, !isEndingClass,
+              tavClass.canOperateTodaySession == true, let owner = currentOwner else { return }
+        let accessID = authManager.deviceAccess.sessionID
         let failure: String
         switch action {
         case .start:
@@ -437,11 +481,15 @@ struct SessionListView: View {
         defer {
             isStartingClass = false
             isEndingClass = false
+            if reloadAfterAction {
+                reloadAfterAction = false
+                sessionReload += 1
+            }
         }
         let service = AttendanceService.shared
         do {
             let fresh = try await service.performSessionAction(action, for: tavClass, ownerUserId: owner)
-            guard owner == authManager.currentProfile?.id, owner == service.currentUserId else { return }
+            guard isCurrent(owner, accessID) else { return }
             sessionEndNotice = nil
             if let i = sessions.firstIndex(where: { $0.sessionDate == fresh.sessionDate }) {
                 sessions[i] = fresh
@@ -451,28 +499,39 @@ struct SessionListView: View {
             if case .end = action { return }
             route = .live(fresh, owner: owner)
         } catch let blocked as PendingAttendanceStore.SessionEndBlocked {
-            guard owner == authManager.currentProfile?.id, owner == service.currentUserId else { return }
+            guard isCurrent(owner, accessID) else { return }
             sessionEndNotice = blocked.localizedDescription
         } catch {
-            guard owner == authManager.currentProfile?.id, owner == service.currentUserId else { return }
+            guard isCurrent(owner, accessID) else { return }
             self.error = AppError(failure, underlyingError: error)
         }
     }
 
     private func loadPunctuality() async {
+        guard !Task.isCancelled, let owner = currentOwner else { return }
+        let accessID = authManager.deviceAccess.sessionID
         do {
-            punctuality = try await AttendanceService.shared.fetchClassPunctuality(classId: tavClass.id)
+            let summary = try await AttendanceService.shared.fetchClassPunctuality(classId: tavClass.id)
+            guard isCurrent(owner, accessID) else { return }
+            punctuality = summary
         } catch {
+            guard isCurrent(owner, accessID) else { return }
             self.error = AppError("Failed to load punctuality stats", underlyingError: error)
         }
     }
 
     private func loadTutors() async {
-        do {
-            tutors = try await AttendanceService.shared.fetchTutors()
-        } catch {
-            self.error = AppError("Failed to load tutors", underlyingError: error)
+        guard !Task.isCancelled, needsTutors else { return }
+        guard let owner = currentOwner else {
+            tutorLoadFailed = true
+            return
         }
+        let accessID = authManager.deviceAccess.sessionID
+        tutorLoadFailed = false
+        let loaded = try? await AttendanceService.shared.fetchTutors()
+        guard isCurrent(owner, accessID), needsTutors else { return }
+        tutors = loaded
+        tutorLoadFailed = loaded == nil
     }
 
     private func todayDateString() -> String {

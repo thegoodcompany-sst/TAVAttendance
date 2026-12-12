@@ -58,6 +58,7 @@ struct PastSessionFormView: View {
                             Text(tutor.fullName).tag(tutor.id as UUID?)
                         }
                     }
+                    .accessibilityIdentifier("pastSession.teacher")
                 }
             }
             .navigationTitle("Add Past Session")

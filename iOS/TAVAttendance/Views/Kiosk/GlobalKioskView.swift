@@ -132,13 +132,18 @@ struct GlobalKioskView: View {
             .accessibilityHidden(showPINEntry)
 
             if showPINEntry {
+                let unlockID = kioskSecurity.unlockID
                 PINUnlockOverlay(storedPIN: storedPIN, onReset: {
-                    await resetKioskPINAfterDeviceOwnerAuthentication()
+                    await resetKioskPINAfterDeviceOwnerAuthentication(unlockID: unlockID)
                 }, recoveryRequired: pinNeedsRecovery, allowBiometric: kioskBiometricUnlock) { success in
+                    guard showPINEntry, kioskSecurity.unlockID == unlockID else { return }
                     withAnimation(.easeInOut(duration: 0.2)) { showPINEntry = false }
                     if success {
-                        isLocked = false; kioskSecurity.isAdminUnlocked = true
+                        isLocked = false
+                        kioskSecurity.isAdminUnlocked = true
                         Analytics.shared.track(.ops, name: "admin_unlock")
+                    } else {
+                        kioskSecurity.revoke()
                     }
                 }
                 .zIndex(10)
@@ -159,7 +164,7 @@ struct GlobalKioskView: View {
                 pinNeedsRecovery = false
             case .requiresAuthenticatedReset:
                 pinNeedsRecovery = true
-                kioskSecurity.isAdminUnlocked = false
+                kioskSecurity.revoke()
                 isLocked = true
                 showPINEntry = true
             case .none, .currentHash:
@@ -215,7 +220,7 @@ struct GlobalKioskView: View {
         }
         .onChange(of: isLocked) { _, locked in
             if locked {
-                kioskSecurity.isAdminUnlocked = false
+                kioskSecurity.revoke()
                 endSelection()
                 searchText = ""
                 Analytics.shared.track(.ops, name: "admin_lock")
@@ -610,11 +615,11 @@ struct GlobalKioskView: View {
     }
 
     @MainActor
-    private func resetKioskPINAfterDeviceOwnerAuthentication() async -> Bool {
+    private func resetKioskPINAfterDeviceOwnerAuthentication(unlockID: UUID) async -> Bool {
         guard await Biometrics.authenticate(
             reason: "Authenticate to reset the kiosk PIN",
             policy: .deviceOwnerAuthentication
-        ) else { return false }
+        ), !Task.isCancelled, showPINEntry, kioskSecurity.unlockID == unlockID else { return false }
 
         pinNeedsRecovery = false
         storedPIN = ""

@@ -1,9 +1,24 @@
 import AppIntents
 import XCTest
-import Security
 import CryptoKit
 import Supabase
 @testable import TAVAttendance
+
+private extension XCTestCase {
+    func queueDefaults() throws -> UserDefaults {
+        let suite = "AttendanceLogicTests.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        addTeardownBlock {
+            UserDefaults(suiteName: suite)?.removePersistentDomain(forName: suite)
+        }
+        return defaults
+    }
+
+    @MainActor
+    func queueStore() throws -> PendingAttendanceStore {
+        PendingAttendanceStore(testDefaults: try queueDefaults(), encryptionKey: SymmetricKey(size: .bits256))
+    }
+}
 
 final class AttendanceLogicTests: XCTestCase {
 
@@ -56,7 +71,7 @@ final class AttendanceLogicTests: XCTestCase {
     func testQueueClearAndOwnerSwitchCancelCapturedDrain() async throws {
         // Exercise both explicit logout (clear) and an auth event switching owners.
         for logout in [true, false] {
-            let store = PendingAttendanceStore.shared
+            let store = try queueStore()
             let ownerA = UUID()
             store.activateOwner(ownerA)
             let gate = ReplayGate()
@@ -251,14 +266,20 @@ final class AttendanceLogicTests: XCTestCase {
     func testBackgroundingRevokesProcessLocalAdminAuthorization() {
         let security = KioskSecurityState.shared
         security.isAdminUnlocked = true
-        // Simulate a configured PIN for the shared process-local gate.
-        UserDefaults.standard.set("v1:" + String(repeating: "b", count: 64), forKey: "kioskPIN")
+        let original = security.unlockID
+        let defaults = DemoMode.kioskDefaults
+        let pin = defaults.string(forKey: "kioskPIN")
+        let locked = defaults.object(forKey: "kioskLocked")
+        defaults.set("v1:" + String(repeating: "b", count: 64), forKey: "kioskPIN")
         defer {
-            security.isAdminUnlocked = false
-            UserDefaults.standard.removeObject(forKey: "kioskPIN")
+            security.revoke()
+            defaults.set(pin, forKey: "kioskPIN")
+            defaults.set(locked, forKey: "kioskLocked")
         }
         security.relockIfConfigured()
         XCTAssertFalse(security.isAdminUnlocked)
+        XCTAssertNotEqual(security.unlockID, original)
+        XCTAssertTrue(defaults.bool(forKey: "kioskLocked"))
     }
 
     func testConstantTimeHexEquality() {
@@ -684,18 +705,9 @@ final class AttendanceLogicTests: XCTestCase {
 
     @MainActor
     func testPendingStoreReturnsAllOwnedSessionsForSync() throws {
-        let probe: [String: Any] = [
-            kSecClass as String: kSecClassGenericPassword,
-            kSecAttrService as String: "test-keychain-access-" + UUID().uuidString,
-        ]
-        let status = SecItemCopyMatching(probe as CFDictionary, nil)
-        try XCTSkipIf(status == errSecMissingEntitlement,
-                      "Unsigned simulator tests cannot access the queue Keychain.")
-        XCTAssertEqual(status, errSecItemNotFound)
-        let store = PendingAttendanceStore.shared
+        let store = try queueStore()
         let owner = UUID()
         store.activateOwner(owner)
-        defer { store.clear() }
         let sessions = [UUID(), UUID()]
         for session in sessions {
             XCTAssertTrue(store.add(ownerUserId: owner, sessionId: session, studentId: UUID(),
@@ -707,18 +719,9 @@ final class AttendanceLogicTests: XCTestCase {
 
     @MainActor
     func testOnlineCorrectionAcknowledgesQuarantineWithoutRemovingNewerMutation() throws {
-        let probe: [String: Any] = [
-            kSecClass as String: kSecClassGenericPassword,
-            kSecAttrService as String: "test-keychain-access-" + UUID().uuidString,
-        ]
-        let status = SecItemCopyMatching(probe as CFDictionary, nil)
-        try XCTSkipIf(status == errSecMissingEntitlement,
-                      "Unsigned simulator tests cannot access the queue Keychain.")
-        XCTAssertEqual(status, errSecItemNotFound)
-        let store = PendingAttendanceStore.shared
+        let store = try queueStore()
         let owner = UUID()
         store.activateOwner(owner)
-        defer { store.clear() }
         let session = UUID()
         let student = UUID()
         XCTAssertTrue(store.add(ownerUserId: owner, sessionId: session, studentId: student,
@@ -2149,6 +2152,37 @@ final class AttendanceLogicTests: XCTestCase {
 }
 
 final class AuthRecoveryTests: XCTestCase {
+    func testUnlockCompletionCannotCrossAnAccountChange() throws {
+        var access = DeviceAccess()
+        let first = access.sessionID
+        let old = try XCTUnwrap(access.beginUnlock(for: first))
+        access = DeviceAccess()
+        XCTAssertNil(access.beginUnlock(for: first))
+        let next = try XCTUnwrap(access.beginUnlock(for: access.sessionID))
+        access.finishUnlock(old, granted: true)
+        XCTAssertFalse(access.isUnlocked)
+        XCTAssertEqual(access.attempt, next)
+        access.finishUnlock(next, granted: false)
+        XCTAssertFalse(access.isUnlocked)
+    }
+
+    func testBackgroundCancelsUnlockAndAllowsOneRetry() throws {
+        var access = DeviceAccess()
+        let session = access.sessionID
+        let stale = try XCTUnwrap(access.beginUnlock(for: session))
+        XCTAssertNil(access.beginUnlock(for: session))
+        access.lock()
+        access.finishUnlock(stale, granted: true)
+        XCTAssertFalse(access.isUnlocked)
+        let retry = try XCTUnwrap(access.beginUnlock(for: session))
+        access.finishUnlock(retry, granted: true)
+        access.finishUnlock(stale, granted: false)
+        XCTAssertTrue(access.isUnlocked)
+        XCTAssertNil(access.beginUnlock(for: session))
+        access.lock()
+        XCTAssertFalse(access.isUnlocked)
+    }
+
     @MainActor
     func testFailedInitialRefreshPreservesQueueAndRequiresVerification() {
         let owner = UUID()
@@ -2232,34 +2266,59 @@ final class RosterReplayTests: XCTestCase {
     }
 
     @MainActor
-    func testUnreadableQueueCannotBeOverwrittenOrTreatedAsSafeToEnd() {
-        let store = PendingAttendanceStore.shared
+    func testUnavailableKeyBlocksWritesAndPreservesEncryptedMarksUntilReopen() throws {
+        let defaults = try queueDefaults()
+        let key = SymmetricKey(size: .bits256)
+        let owner = UUID(), session = UUID(), student = UUID()
+        let locked = PendingAttendanceStore(testDefaults: defaults, encryptionKey: nil)
+        locked.activateOwner(owner)
+        XCTAssertFalse(locked.add(ownerUserId: owner, sessionId: session, studentId: student,
+                                  status: .late, notes: nil, observedMarkedAt: nil))
+        XCTAssertNil(defaults.object(forKey: "pendingAttendance"))
+
+        let writer = PendingAttendanceStore(testDefaults: defaults, encryptionKey: key)
+        writer.activateOwner(owner)
+        XCTAssertTrue(writer.add(ownerUserId: owner, sessionId: session, studentId: student,
+                                 status: .present, notes: nil, observedMarkedAt: nil))
+        let saved = try XCTUnwrap(defaults.data(forKey: "pendingAttendance"))
+        let plaintext = try PendingAttendanceQueueCipher.open(saved, using: key)
+        let record = try XCTUnwrap(PendingAttendanceQueueCodec.decode(plaintext, expectedOwnerUserId: owner)?.first)
+
+        locked.activateOwner(owner)
+        XCTAssertThrowsError(try locked.checkSessionEnd(ownerUserId: owner, sessionId: session)) { error in
+            XCTAssertEqual(error as? PendingAttendanceStore.SessionEndBlocked, .unavailable)
+        }
+        XCTAssertFalse(locked.add(ownerUserId: owner, sessionId: session, studentId: student,
+                                  status: .late, notes: nil, observedMarkedAt: nil))
+        locked.markSynced(ownerUserId: owner, clientMutationIds: [record.clientMutationId])
+        XCTAssertEqual(defaults.data(forKey: "pendingAttendance"), saved)
+
+        let reopened = PendingAttendanceStore(testDefaults: defaults, encryptionKey: key)
+        reopened.activateOwner(owner)
+        XCTAssertEqual(reopened.allPending(ownerUserId: owner).map(\.clientMutationId), [record.clientMutationId])
+        XCTAssertEqual(reopened.marks(ownerUserId: owner, sessionId: session).byStudent[student]?.status, .present)
+    }
+
+    @MainActor
+    func testUnreadableQueueCannotBeOverwrittenOrTreatedAsSafeToEnd() throws {
+        let defaults = try queueDefaults()
+        let store = PendingAttendanceStore(testDefaults: defaults, encryptionKey: SymmetricKey(size: .bits256))
         let owner = UUID(), session = UUID()
         let unreadable = Data([1, 0, 0])
-        UserDefaults.standard.set(unreadable, forKey: "pendingAttendance")
-        defer { store.clear() }
+        defaults.set(unreadable, forKey: "pendingAttendance")
         store.activateOwner(owner)
         XCTAssertThrowsError(try store.checkSessionEnd(ownerUserId: owner, sessionId: session))
         XCTAssertFalse(store.add(ownerUserId: owner, sessionId: session, studentId: UUID(),
                                  status: .late, notes: nil, observedMarkedAt: nil))
         store.markSynced(ownerUserId: owner, clientMutationIds: ["unknown"])
-        XCTAssertEqual(UserDefaults.standard.data(forKey: "pendingAttendance"), unreadable)
+        XCTAssertEqual(defaults.data(forKey: "pendingAttendance"), unreadable)
     }
 
     @MainActor
     func testProjectedMarksFollowCorrectionsAcknowledgementsAndOwnerChanges() throws {
-        let probe: [String: Any] = [
-            kSecClass as String: kSecClassGenericPassword,
-            kSecAttrService as String: "test-keychain-access-" + UUID().uuidString,
-        ]
-        let status = SecItemCopyMatching(probe as CFDictionary, nil)
-        try XCTSkipIf(status == errSecMissingEntitlement,
-                      "Unsigned simulator tests cannot access the queue Keychain.")
-        XCTAssertEqual(status, errSecItemNotFound)
-        let store = PendingAttendanceStore.shared
+        let store = try queueStore()
         let owner = UUID(), session = UUID(), student = UUID(), other = UUID()
         store.activateOwner(owner)
-        defer { store.clear() }
         try store.checkSessionEnd(ownerUserId: owner, sessionId: session)
         XCTAssertThrowsError(try store.checkSessionEnd(ownerUserId: other, sessionId: session))
         XCTAssertTrue(store.add(ownerUserId: owner, sessionId: session, studentId: student,
@@ -2295,5 +2354,8 @@ final class RosterReplayTests: XCTestCase {
         store.activateOwner(other)
         XCTAssertFalse(store.marks(ownerUserId: owner, sessionId: session).hasPending)
         XCTAssertFalse(store.marks(ownerUserId: other, sessionId: session).hasPending)
+        try store.checkSessionEnd(ownerUserId: other, sessionId: session)
+        store.activateOwner(owner)
+        XCTAssertTrue(store.allPending(ownerUserId: owner).isEmpty)
     }
 }

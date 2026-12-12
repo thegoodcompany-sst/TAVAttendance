@@ -344,7 +344,21 @@ final class PendingAttendanceStore: ObservableObject {
     // Singleton: ownership state and the write-through UserDefaults key must move
     // atomically across sign-in/sign-out transitions.
     static let shared = PendingAttendanceStore()
-    private init() {}
+    private let defaults: UserDefaults
+    private let loadKey: () -> SymmetricKey?
+
+    private init() {
+        defaults = .standard
+        loadKey = PendingAttendanceQueueKeychain.loadOrCreate
+    }
+
+    #if DEBUG
+    init(testDefaults: UserDefaults, encryptionKey: SymmetricKey?) {
+        precondition(testDefaults !== UserDefaults.standard)
+        defaults = testDefaults
+        loadKey = { encryptionKey }
+    }
+    #endif
 
     private let key = "pendingAttendance"
     private(set) var activeOwnerUserId: UUID?
@@ -363,15 +377,15 @@ final class PendingAttendanceStore: ObservableObject {
         if activeOwnerUserId != ownerUserId { replayTasks.cancelAll() }
         markIndex = .init()
         activeOwnerUserId = ownerUserId
-        guard let data = UserDefaults.standard.data(forKey: key) else { return }
-        if let encryptionKey = PendingAttendanceQueueKeychain.loadOrCreate(),
+        guard let data = defaults.data(forKey: key) else { return }
+        if let encryptionKey = loadKey(),
            let plaintext = try? PendingAttendanceQueueCipher.open(data, using: encryptionKey) {
             if let records = PendingAttendanceQueueCodec.decode(plaintext, expectedOwnerUserId: ownerUserId) {
                 markIndex = .init(records)
             } else {
                 struct Owner: Decodable { let ownerUserId: UUID }
                 if let saved = try? JSONDecoder().decode(Owner.self, from: plaintext), saved.ownerUserId != ownerUserId {
-                    UserDefaults.standard.removeObject(forKey: key)
+                    defaults.removeObject(forKey: key)
                 }
             }
             return
@@ -382,7 +396,7 @@ final class PendingAttendanceStore: ObservableObject {
         if let legacy = PendingAttendanceQueueCodec.decode(data, expectedOwnerUserId: ownerUserId) {
             _ = save(ownerUserId: ownerUserId, records: legacy)
         } else if (try? JSONSerialization.jsonObject(with: data)) != nil {
-            UserDefaults.standard.removeObject(forKey: key)
+            defaults.removeObject(forKey: key)
         }
     }
 
@@ -394,12 +408,12 @@ final class PendingAttendanceStore: ObservableObject {
 
     func clear() {
         pause()
-        UserDefaults.standard.removeObject(forKey: key)
+        defaults.removeObject(forKey: key)
     }
 
     private func load(ownerUserId: UUID) -> [PendingAttendanceRecord]? {
         guard activeOwnerUserId == ownerUserId else { return nil }
-        guard let stored = UserDefaults.standard.object(forKey: key) else {
+        guard let stored = defaults.object(forKey: key) else {
             return markIndex.hasPending ? nil : []
         }
         guard let data = stored as? Data else { return nil }
@@ -430,7 +444,7 @@ final class PendingAttendanceStore: ObservableObject {
         _ encrypted: Data,
         ownerUserId: UUID
     ) -> [PendingAttendanceRecord]? {
-        guard let key = PendingAttendanceQueueKeychain.loadOrCreate(),
+        guard let key = loadKey(),
               let plaintext = try? PendingAttendanceQueueCipher.open(encrypted, using: key) else {
             return nil
         }
@@ -446,7 +460,7 @@ final class PendingAttendanceStore: ObservableObject {
                 ownerUserId: ownerUserId,
                 records: records
               ),
-              let encryptionKey = PendingAttendanceQueueKeychain.loadOrCreate(),
+              let encryptionKey = loadKey(),
               let encrypted = try? PendingAttendanceQueueCipher.seal(
                 plaintext,
                 using: encryptionKey
@@ -454,7 +468,7 @@ final class PendingAttendanceStore: ObservableObject {
               decryptAndDecode(encrypted, ownerUserId: ownerUserId) != nil else {
             return false
         }
-        UserDefaults.standard.set(encrypted, forKey: key)
+        defaults.set(encrypted, forKey: key)
         markIndex = .init(records)
         return true
     }

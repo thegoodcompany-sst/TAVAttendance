@@ -63,6 +63,26 @@ final class AdaptiveLoginTests: XCTestCase {
         XCTAssertTrue(app.buttons["Done"].waitForExistence(timeout: 10))
     }
 
+    func testDemoPastSessionLoadsTeachersWhenTheSheetOpens() {
+        launch(demo: true)
+        let english = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "P5 English")).firstMatch
+        XCTAssertTrue(english.waitForExistence(timeout: 15))
+        english.tap()
+        let add = app.buttons["Add Past Session"]
+        XCTAssertTrue(add.waitForExistence(timeout: 10))
+        add.tap()
+        let teacher = app.descendants(matching: .any)["pastSession.teacher"]
+        XCTAssertTrue(teacher.waitForExistence(timeout: 10))
+        reveal(teacher)
+        teacher.tap()
+        let choice = app.buttons["Rachel Lim"]
+        XCTAssertTrue(choice.waitForExistence(timeout: 5))
+        choice.tap()
+        XCTAssertTrue(app.buttons["Cancel"].waitForExistence(timeout: 5))
+        app.buttons["Cancel"].tap()
+        XCTAssertTrue(add.waitForExistence(timeout: 5))
+    }
+
     func testDemoKioskUnlocksWithAnyPINAfterTappingLock() {
         launch(demo: true)
         let signIn = app.buttons["Sign-In"]

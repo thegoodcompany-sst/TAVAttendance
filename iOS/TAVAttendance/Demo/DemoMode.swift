@@ -47,7 +47,7 @@ enum DemoMode {
         demoKioskDefaults.removePersistentDomain(forName: kioskDefaultsName)
         demoKioskDefaults.set("0000", forKey: "kioskPIN")
         demoKioskDefaults.set(true, forKey: "kioskLocked")
-        KioskSecurityState.shared.isAdminUnlocked = false
+        KioskSecurityState.shared.revoke()
     }
 
     private static let lock = NSLock()

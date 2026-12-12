@@ -26,6 +26,7 @@ final class KioskRouter: ObservableObject {
 final class KioskSecurityState: ObservableObject {
     static let shared = KioskSecurityState()
     @Published var isAdminUnlocked = false
+    private(set) var unlockID = UUID()
 
     var allowsAppIntents: Bool {
         Self.allowsAppIntents(
@@ -42,12 +43,15 @@ final class KioskSecurityState: ObservableObject {
         isAdminUnlocked
     }
 
-    /// Revokes kiosk admin authorization app-wide when the app backgrounds, even if the
-    /// kiosk tab is not currently mounted. App Intents share this process-local state.
+    func revoke() {
+        unlockID = UUID()
+        isAdminUnlocked = false
+    }
+
     func relockIfConfigured() {
+        revoke()
         let hasConfiguredPIN = !(DemoMode.kioskDefaults.string(forKey: "kioskPIN") ?? "").isEmpty
         guard hasConfiguredPIN else { return }
-        isAdminUnlocked = false
         DemoMode.kioskDefaults.set(true, forKey: "kioskLocked")
     }
 

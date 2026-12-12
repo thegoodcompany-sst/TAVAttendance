@@ -30,8 +30,11 @@ struct TAVAttendanceApp: App {
     @StateObject private var authManager = AuthManager()
     @StateObject private var featureFlags = FeatureFlagStore.shared
     @AppStorage("biometricUnlockEnabled") private var biometricUnlockEnabled = false
-    @State private var isBioUnlocked = false
     @Environment(\.scenePhase) private var scenePhase
+
+    private var needsUnlock: Bool {
+        biometricUnlockEnabled && !authManager.deviceAccess.isUnlocked && !DemoMode.isActive
+    }
 
     var body: some Scene {
         WindowGroup {
@@ -57,13 +60,15 @@ struct TAVAttendanceApp: App {
                                     TutorTabView()
                                 }
                             }
-                            // Rebuilds every screen when demo data is reset.
-                            .id(authManager.demoDataGeneration)
+                            .id(authManager.deviceAccess.sessionID)
+                            .disabled(needsUnlock)
+                            .accessibilityHidden(needsUnlock)
                             if DemoMode.isActive {
                                 DemoModeOverlay()
                             }
-                            if biometricUnlockEnabled && !isBioUnlocked && !DemoMode.isActive {
-                                BiometricLockView(isUnlocked: $isBioUnlocked)
+                            if needsUnlock {
+                                BiometricLockView(sessionID: authManager.deviceAccess.sessionID)
+                                    .id(authManager.deviceAccess.sessionID)
                             }
                         }
                         .environmentObject(authManager)
@@ -87,10 +92,7 @@ struct TAVAttendanceApp: App {
                 }
             }
             .onChange(of: scenePhase) { _, phase in
-                if phase == .background {
-                    isBioUnlocked = false
-                    KioskSecurityState.shared.relockIfConfigured()
-                }
+                if phase == .background { authManager.lockDevice() }
             }
         }
     }
@@ -143,7 +145,8 @@ private struct PrivacyShield: View {
 }
 
 private struct BiometricLockView: View {
-    @Binding var isUnlocked: Bool
+    let sessionID: UUID
+    @Environment(\.scenePhase) private var scenePhase
     @EnvironmentObject private var authManager: AuthManager
 
     var body: some View {
@@ -155,13 +158,14 @@ private struct BiometricLockView: View {
             Text("TAVA Attendance")
                 .font(.title2.bold())
             Button {
-                Task { await attempt() }
+                Task { await authManager.unlockDevice(for: sessionID) }
             } label: {
                 Label("Unlock with \(Biometrics.biometryName() ?? "Passcode")",
                       systemImage: "faceid")
                     .padding(.horizontal, 8)
             }
             .buttonStyle(.borderedProminent)
+            .disabled(authManager.deviceAccess.attempt != nil)
             Spacer()
             Button("Sign Out", role: .destructive) {
                 Task { try? await authManager.signOut() }
@@ -170,11 +174,9 @@ private struct BiometricLockView: View {
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(.background)
-        .task { await attempt() }
-    }
-
-    private func attempt() async {
-        isUnlocked = await Biometrics.authenticate(reason: "Unlock TAVA Attendance")
+        .task(id: scenePhase == .background) {
+            if scenePhase != .background { await authManager.unlockDevice(for: sessionID) }
+        }
     }
 }
 
