@@ -1,14 +1,12 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { createDemoClient } from '@/lib/demo/emulator'
-import { isFeatureEnabled } from '@/lib/feature-flags'
 import { createClient } from '@/lib/supabase/server'
-import { getDailyAttendance, getWeeklyAttendanceTrend } from './analytics'
-import { getTodayRosterCounts, getTodaySessions } from './attendance'
+import { getWeeklyAttendanceTrend } from './analytics'
+import { getStaffDashboard } from './dashboard'
 import { fetchExportRows } from './dashboard-export'
 import { getStudentsWithResults } from './students'
 
 vi.mock('@/lib/supabase/server', () => ({ createClient: vi.fn() }))
-vi.mock('@/lib/feature-flags', () => ({ isFeatureEnabled: vi.fn() }))
 
 function fixture(testMode = false) {
   const client = createDemoClient({ now: Date.now, tables: {
@@ -47,7 +45,6 @@ function fixture(testMode = false) {
 beforeEach(() => {
   vi.useFakeTimers()
   vi.setSystemTime(new Date('2026-10-21T16:01:00Z'))
-  vi.mocked(isFeatureEnabled).mockResolvedValue(false)
 })
 
 afterEach(() => {
@@ -57,11 +54,16 @@ afterEach(() => {
 
 describe('attendance count projections', () => {
   it('counts unique roster students separately from per-class marks and keeps empty sessions', async () => {
-    fixture()
-    expect(await getTodayRosterCounts()).toEqual({
+    const client = fixture()
+    const rpc = vi.spyOn(client, 'rpc')
+    const from = vi.spyOn(client, 'from')
+    const { counts, sessions, showNotes } = await getStaffDashboard()
+    expect(rpc.mock.calls).toEqual([['get_staff_dashboard', { p_date: '2026-10-22' }]])
+    expect(from).not.toHaveBeenCalled()
+    expect(showNotes).toBe(false)
+    expect(counts).toEqual({
       totalExpected: 4, presentCount: 1, lateCount: 1, absentCount: 1, notHereCount: 1,
     })
-    const sessions = await getTodaySessions()
     expect(sessions).toHaveLength(3)
     expect(sessions.find(s => s.sessionId === 'one')).toMatchObject({
       totalEnrolled: 4, presentCount: 2, lateCount: 0, absentCount: 1, notHereCount: 1,
@@ -71,15 +73,20 @@ describe('attendance count projections', () => {
 
   it('uses Singapore dates, keeps zero days, and includes today exactly once', async () => {
     fixture()
-    const normal = [
+    const normal = (await getStaffDashboard()).history
+    expect(normal).toEqual([
+      { date: '2026-10-12', present: 0, late: 2 },
+      { date: '2026-10-15', present: 0, late: 0 },
       { date: '2026-10-19', present: 0, late: 1 },
       { date: '2026-10-22', present: 2, late: 1 },
-    ]
-    expect(await getDailyAttendance(4)).toEqual(normal)
-    vi.mocked(isFeatureEnabled).mockResolvedValue(true)
-    expect(await getDailyAttendance(4)).toEqual([
-      normal[0], { date: '2026-10-20', present: 1, late: 0 },
-      { date: '2026-10-21', present: 0, late: 0 }, normal[1],
+    ])
+    fixture(true)
+    const allDays = (await getStaffDashboard()).history
+    expect(allDays).toHaveLength(14)
+    expect(allDays[0]).toEqual({ date: '2026-10-09', present: 0, late: 0 })
+    expect(allDays.slice(-4)).toEqual([
+      normal[2], { date: '2026-10-20', present: 1, late: 0 },
+      { date: '2026-10-21', present: 0, late: 0 }, normal[3],
     ])
   })
 
@@ -100,7 +107,7 @@ describe('attendance count projections', () => {
 
   it('keeps historical marks for archived students and classes in daily totals and exports', async () => {
     fixture()
-    expect(await getDailyAttendance(14)).toContainEqual({ date: '2026-10-12', present: 0, late: 2 })
+    expect((await getStaffDashboard()).history).toContainEqual({ date: '2026-10-12', present: 0, late: 2 })
     const rows = await fetchExportRows(await createClient(), {
       table: 'attendance_records', columns: ['id', 'student_id', 'session_id', 'status'],
     })

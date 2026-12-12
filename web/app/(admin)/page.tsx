@@ -6,18 +6,12 @@ import { ClassTile } from '@/components/dashboard/class-tile'
 import { PageHeader } from '@/components/dashboard/page-header'
 import { RegisterSummary } from '@/components/dashboard/register'
 import { formatRegisterDate } from '@/lib/date'
-import { attendanceDate, getTodayRosterCounts, getTodaySessions } from '@/lib/queries/attendance'
-import { isFeatureEnabled } from '@/lib/feature-flags'
+import { attendanceDate, type SessionSummary } from '@/lib/queries/attendance'
+import { getStaffDashboard } from '@/lib/queries/dashboard'
 
 export const metadata = { title: 'Today' }
 
-async function Arrivals() {
-  const counts = await getTodayRosterCounts()
-  return counts.totalExpected ? <RegisterSummary counts={counts} /> : null
-}
-
-async function Classes() {
-  const [sessions, showNotes] = await Promise.all([getTodaySessions(), isFeatureEnabled('session_notes')])
+function Classes({ sessions, showNotes }: { sessions: SessionSummary[]; showNotes: boolean }) {
   return (
     <section className="panel" aria-labelledby="classes">
       <div className="panel-head">
@@ -38,7 +32,8 @@ async function Classes() {
   )
 }
 
-export default function TodayPage() {
+export default async function TodayPage() {
+  const { counts, sessions, history, showNotes } = await getStaffDashboard()
   return (
     <div className="page-stack">
       <PageHeader title="Today" subtitle={formatRegisterDate(attendanceDate())}>
@@ -47,10 +42,10 @@ export default function TodayPage() {
           <ScanLine size={18} aria-hidden="true" /> Open sign-in board
         </Link>
       </PageHeader>
-      <Arrivals />
+      {counts.totalExpected > 0 && <RegisterSummary counts={counts} />}
       <div className="grid items-start gap-5 xl:grid-cols-[minmax(0,1.65fr)_minmax(0,1fr)] xl:gap-6">
-        <Classes />
-        <RecentAttendance />
+        <Classes sessions={sessions} showNotes={showNotes} />
+        <RecentAttendance days={history} />
       </div>
     </div>
   )

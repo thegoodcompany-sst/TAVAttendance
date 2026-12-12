@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, useTransition, type ReactNode } from 'react'
+import { memo, useEffect, useRef, useState, useTransition, type ReactNode } from 'react'
 import { Search, X } from 'lucide-react'
 import type { MobileRosterEntry } from '@/lib/mobile-queries'
 import { attendanceConflict, dismissalConflict, rosterStatusLabel, statusLabel, type AttendanceStatus } from '@/lib/status'
@@ -71,6 +71,23 @@ export function MarkLabel({ entry, saving, board = false }: {
   )
 }
 
+function StudentRow<T extends MobileRosterEntry>({ entry, render, error, position, total }: {
+  entry: T
+  render: (entry: T) => ReactNode
+  error?: string
+  position: number
+  total: number
+}) {
+  return (
+    <li className="scroll-my-28" aria-posinset={position} aria-setsize={total}>
+      {render(entry)}
+      {error && <p role="alert" className="notice notice-error mx-3 mb-3">{error}</p>}
+    </li>
+  )
+}
+
+const MemoStudentRow = memo(StudentRow) as typeof StudentRow
+
 export function RollCallList<T extends MobileRosterEntry>({ entries, feedback, board = false, children }: {
   entries: T[]
   feedback: Record<string, Feedback>
@@ -100,8 +117,8 @@ export function RollCallList<T extends MobileRosterEntry>({ entries, feedback, b
   const hasMore = visible.length > through
   useEffect(() => {
     if (!hasMore || !more.current || !('IntersectionObserver' in window)) return
-    const observer = new IntersectionObserver(([entry]) => {
-      if (entry.isIntersecting) setLimit(current => Math.max(current, through + rowBatch))
+    const observer = new IntersectionObserver(changes => {
+      if (changes.at(-1)?.isIntersecting) setLimit(current => Math.max(current, through + 2 * rowBatch))
     }, { rootMargin: '600px' })
     observer.observe(more.current)
     return () => observer.disconnect()
@@ -165,10 +182,14 @@ export function RollCallList<T extends MobileRosterEntry>({ entries, feedback, b
       ) : (
         <ul aria-label="Students" className="panel divide-y">
           {visible.slice(0, through).map((entry, index) => (
-            <li key={entry.studentId} className="scroll-my-28" aria-posinset={index + 1} aria-setsize={visible.length}>
-              {children(entry)}
-              {feedback[entry.studentId]?.error && <p role="alert" className="notice notice-error mx-3 mb-3">{feedback[entry.studentId].error}</p>}
-            </li>
+            <MemoStudentRow
+              key={entry.studentId}
+              entry={entry}
+              render={children}
+              error={feedback[entry.studentId]?.error}
+              position={index + 1}
+              total={visible.length}
+            />
           ))}
         </ul>
       )}

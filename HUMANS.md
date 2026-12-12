@@ -118,8 +118,9 @@ Dated checks describe that day only. Earlier receipts are in Git at
   pending schema changes. Verify 062 (session closure), 063 (tuition-only
   family data), 064 (kiosk reads and saves), 065 (session preparation),
   066 (web account details), 067 (student imports), 068 (dismissal safety),
-  069 (app health), 070 (role checks), 071 (attendance trends) and 072
-  (client access) in order. Save the existing grants on profiles, grades
+  069 (app health), 070 (role checks), 071 (attendance trends), 072
+  (client access), 073 (tutor and substitute checks) and 074 (staff dashboard)
+  in order. Save the existing grants on profiles, grades
   and dismissals before 072 so a rollback preserves prior access.
   Verify protected production reports and run Advisor watch for
   the reviewed commit. Leave 059 on hold.

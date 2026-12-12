@@ -45,10 +45,11 @@ import { createAdminClient } from '@/lib/supabase/admin'
 import { enterDemoMode, exitDemoMode, resetDemoMode } from '@/app/actions/demo'
 import { markAttendance, saveKioskAttendance, clearAttendance } from '@/app/actions/mobile'
 import { getMobileClasses, getMobileProfile, getMobileSession, getMobileSignInEntries } from '@/lib/mobile-queries'
-import { getTodayRoster, getTodaySessions } from '@/lib/queries/attendance'
+import { getStaffDashboard } from '@/lib/queries/dashboard'
+import { getTodayRoster } from '@/lib/queries/attendance'
 import { getHealthMetrics } from '@/lib/queries/health'
 import { getAllStudents, getStudent, getStudentYearHistory } from '@/lib/queries/students'
-import { getAttendanceSummary, getDailyAttendance, getMonthlyAttendanceDrops, getWeeklyAttendanceTrend } from '@/lib/queries/analytics'
+import { getAttendanceSummary, getMonthlyAttendanceDrops, getWeeklyAttendanceTrend } from '@/lib/queries/analytics'
 import { getAuditLog, getRecentEvents } from '@/lib/queries/activity'
 import { getAwardCandidates } from '@/lib/queries/awards'
 import { getStudentNfcBinding } from '@/lib/queries/nfc'
@@ -154,10 +155,13 @@ describe('demo mode reads and writes never reach Supabase', () => {
     expect((await getAllStudents()).length).toBe(24)
     expect((await getStudent(NICK))?.full_name).toBe('Nick Chan')
     expect((await getStudentYearHistory(LAUREN)).length).toBeGreaterThan(0)
-    expect((await getTodaySessions()).length).toBe(4)
+    const dashboard = await getStaffDashboard()
+    expect(dashboard.sessions).toHaveLength(4)
+    expect(dashboard.counts.totalExpected).toBe(24)
+    expect(dashboard.history).toHaveLength(14)
+    expect(dashboard.showNotes).toBe(true)
     expect((await getTodayRoster()).length).toBe(24)
     expect((await getAttendanceSummary()).length).toBeGreaterThan(0)
-    await getDailyAttendance()
     await getWeeklyAttendanceTrend()
     await getMonthlyAttendanceDrops()
     await getAuditLog({})
@@ -332,7 +336,7 @@ describe('familiar names are the only Easter egg', () => {
 describe('untrusted demo journal dashboard', () => {
   it('discards same-day session/enrollment amplification before running the dashboard query', async () => {
     await enterDemoMode(DEMO_EMAIL)
-    const baseline = await getTodaySessions()
+    const baseline = await getStaffDashboard()
     const seed = buildDemoTables(Number(cookieJar.get(DEMO_COOKIE)))
     const session = seed.sessions.find(row => row.session_date === todayInTz())!
     const enrollment = seed.enrollments.find(row => row.class_id === session.class_id)!
@@ -341,7 +345,7 @@ describe('untrusted demo journal dashboard', () => {
       enrollments: { u: Object.fromEntries(Array.from({ length: 300 }, (_, i) => [`e${i}`, { ...enrollment, id: `e${i}` }])), d: [] },
     } }
     chunk(encodeJournal(journal)).forEach((part, i) => cookieJar.set(`${DEMO_STATE_COOKIE}.${i}`, part))
-    expect(await getTodaySessions()).toEqual(baseline)
+    expect(await getStaffDashboard()).toEqual(baseline)
     expectNoSupabase()
   })
 })

@@ -5,6 +5,7 @@ import { readFile } from 'node:fs/promises'
 import { createRequire } from 'node:module'
 import { createInterface } from 'node:readline'
 import { test } from 'node:test'
+import { deflateRawSync } from 'node:zlib'
 import axe from 'axe-core'
 import { chromium } from 'playwright-core'
 
@@ -29,6 +30,46 @@ async function startApp(t) {
     if (origin && line.includes('Ready')) return origin
   }
   throw new Error('The production build did not start')
+}
+
+async function checkLongRegister(page, origin) {
+  const students = { u: {}, d: [] }
+  const enrollments = { u: {}, d: [] }
+  for (let i = 0; i < 75; i++) {
+    const id = 'extra-' + i
+    students.u[id] = { id, full_name: 'Zoe ' + i, is_active: true }
+    enrollments.u[id] = { id, student_id: id, class_id: 'de000002-0000-4000-8000-000000000001', is_active: true }
+  }
+  const journal = JSON.stringify({ v: 1, t: { students, enrollments } })
+  await page.context().addCookies([{
+    url: origin, name: 'tava_demo_state.0', value: deflateRawSync(journal).toString('base64url'),
+  }])
+  await page.addInitScript(() => {
+    // A rapid jump can queue an exit and a re-entry for the same button in one frame.
+    window.IntersectionObserver = class extends IntersectionObserver {
+      constructor(callback, options) {
+        super((entries, observer) => {
+          const last = entries.at(-1)
+          if (last.target.tagName === 'BUTTON' && last.isIntersecting) {
+            callback([{ target: last.target, isIntersecting: false }, last], observer)
+          } else callback(entries, observer)
+        }, options)
+      }
+    }
+  })
+  await page.goto(origin + '/mobile/sign-in')
+  const list = page.getByRole('list', { name: 'Students' })
+  const rows = list.getByRole('listitem')
+  const total = Number(await rows.first().getAttribute('aria-setsize'))
+  assert.ok(total > 75)
+  assert.ok(await rows.count() < total)
+  const input = page.getByRole('textbox', { name: 'Find a student' })
+  await input.fill('Zoe 74')
+  await list.getByText('Zoe 74', { exact: true }).waitFor()
+  await input.clear()
+  await page.getByRole('button', { name: `Show all ${total} students` }).scrollIntoViewIfNeeded()
+  await rows.nth(total - 1).waitFor()
+  assert.equal(await rows.count(), total)
 }
 
 async function checkPage(page, title) {
@@ -141,6 +182,7 @@ test('the built app works with a keyboard and a narrow screen using only demo da
   await button('Clear Present for Nick Chan').click()
   await button('Mark Nick Chan Present').waitFor()
 
+  await checkLongRegister(page, origin)
   await button('Sign out').click()
   await page.waitForURL(origin + '/login')
   assert.equal((await page.context().cookies()).some(c => c.name.startsWith('tava_demo')), false)
