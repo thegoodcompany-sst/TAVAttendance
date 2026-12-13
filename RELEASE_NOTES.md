@@ -1,300 +1,277 @@
-# Release ledger
+# Release notes
 
 ## Unreleased
 
-- Redesigned the web app for staff and families. The sign-in page opens a
-  private demo. The dashboard, class lists, student records, reports, parent
-  messages, result slips and mobile layouts share clearer navigation, loading
-  states, error recovery and keyboard controls.
-- Web pages verify the user and load account details in parallel. Analytics,
-  exports and school reports handle capped database responses. Exports escape
-  spreadsheet formulas. History keeps archived tuition attendance.
-  App health loads daily totals without downloading individual sync events.
-  Weekly trends and monthly comparisons now share one database query.
-  The staff dashboard loads attendance totals, class lists and two weeks
-  of history together so the figures reflect the same point in time.
-- The database checks the account role once per query on busy lists and
-  reports. Access to each class, student and subject is still checked.
-  Tutor registers check class assignments as a group and skip substitute
-  checks for sessions without a substitute.
-  Fresh installations now grant the access needed for profile reads,
-  grades and dismissals. Retrying a dismissal keeps its original time and
-  staff member.
-- Web registers and the sign-in board detect competing edits. On all three
-  apps, kiosk changes save every class together. Staff must undo a dismissal
-  before clearing attendance or marking the child absent. Closed classes
-  stay visible on the kiosk with sign-in disabled.
-  Long web registers load in batches and keep scrolling after rapid jumps.
-  Editing a past class while session notes are disabled preserves the stored
-  note. Android loads the note and substitute details when a class is opened.
-  Dismissal notices, acknowledgements and family disclosures omit Study Space.
-- iOS and Android load eligible kiosk classes and rosters together. The kiosk
-  stays online-only. Android now confirms corrections to On Time. Native
-  refreshes preserve saves in progress. The iOS enrolment lists and CSV
-  export do less repeated work.
-- Both apps encrypt kiosk PIN verifiers with a device key from iOS Keychain
-  or Android Keystore. Upgrades keep the existing PIN and lockout. PIN checks
-  run off the main thread. Unreadable credentials keep the kiosk locked.
-  Android asks for a fresh device unlock after an account change, restoring
-  the app or returning from the background. Unlocking restores the previous
+### Taking attendance
+
+- Web registers and the sign-in board warn staff about competing edits.
+  Long registers load in batches, even when staff scroll quickly.
+- A kiosk tap saves all the student’s classes together. Closed classes stay
+  visible with sign-in disabled. Undo a dismissal before clearing a mark
+  or marking a student absent.
+- Both mobile kiosks load classes and registers together and keep saves in
+  progress during a refresh. They still need a connection. Android asks
+  staff to confirm changes to **On Time**.
+- Editing a past class with session notes switched off preserves the saved
+  note. Android loads the note and substitute details when staff open a class.
+- The [staff guide](docs/test-kit/STAFF_GUIDE.md) covers corrections and
+  offline work. The [pilot checklist](docs/test-kit/PRE_PILOT_CHECKLIST.md)
+  uses test accounts to check what happens when two people edit a mark.
+
+### Offline marks and device access
+
+- Tutor phones check the account and the last known time of each mark before
+  syncing up to 500 edits at a time. They keep unconfirmed edits and show
+  rejected marks even after an interrupted correction or clear.
+- Each phone blocks **End Class** while it has unsent marks for that class.
+  Signing out asks for confirmation before discarding marks. On iOS, retrying
+  an account check keeps offline marks.
+- Both apps encrypt kiosk PIN verifiers using iOS Keychain or Android Keystore.
+  Upgrades keep the PIN and lockout. PIN checks run off the main thread.
+  If the app can’t read the saved credentials, the kiosk stays locked.
+- Android requires a fresh device unlock after an account change, an app
+  restore or a return from the background. Unlocking restores the previous
   screen. A confirmed sign-out resets an unsupported unlock method.
-- iOS uses native sign-in and late-reason forms, kiosk search and a selection
-  bar above the keyboard. Long names have room above the attendance buttons.
+- On iOS, changing accounts or leaving the app cancels an unfinished unlock.
   The PIN keypad uses system buttons. Saving a PIN relocks the kiosk,
   including in the demo.
-  The dismissal prompt counts only eligible students.
-  Students whose attendance or dismissal failed to save stay selected for review.
-  Changing accounts or backgrounding the app invalidates unfinished unlocks.
-  Queue tests exercise encrypted storage even on unsigned iOS simulators.
-  Class history loads teacher names only when a substitute or picker needs them.
-- Android keeps unsent messages and result drafts on screen when a save
-  cannot be confirmed. Refresh before retrying to avoid duplicates.
-  Sign-in blocks duplicate submissions and saves credentials off the UI
-  thread. Reopening an unchanged offline queue skips the extra write.
-- Offline tutor sync checks the original account and observed server time,
-  sends up to 500 edits per batch and preserves unacknowledged work. Permanent
-  rejections stay visible even after an interrupted correction or clear.
-  Both mobile apps keep a class open while this device has pending marks.
-  Signing out from a locked app or a staff account with saved marks asks
-  for confirmation before discarding offline work.
-  iOS can retry a failed account check without losing offline attendance.
+
+### iOS and Android
+
+- iOS uses native sign-in and late-reason forms, kiosk search and a selection
+  bar above the keyboard. Long names have room above the attendance buttons.
+- The iOS dismissal prompt counts only eligible students. If attendance or
+  dismissal fails to save, the affected students stay selected for review.
+- iOS reuses enrolment and CSV export data. Class history loads teacher names
+  only for substitutes and staff selection.
+- Android keeps message and result drafts on screen when it can’t confirm a
+  save. Refresh before retrying to avoid duplicates.
+- Android blocks duplicate sign-in attempts, saves credentials off the main
+  thread and skips writing an unchanged queue when reopening it.
+
+### Website and reports
+
+- Choose **Try the demo** on the sign-in page to use sample records. The
+  web and iOS demos reset separately.
+- The dashboard, classes, students, reports, messages and result slips now
+  share navigation, loading indicators, retry and keyboard controls on desktop
+  and mobile. Pages verify the user and load account details in parallel.
+- Dashboard totals, class lists and two weeks of history now come from the
+  same point in time. Weekly trends and monthly comparisons share one query.
+  App health loads daily totals without downloading individual sync events.
+- Analytics, exports and school reports now handle database limits on rows
+  per request. Exports escape spreadsheet formulas. History keeps archived
+  tuition attendance.
+- CSV imports require consent confirmation and save up to 100 records per
+  request. Staff can edit and retry just the rejected rows.
+- Imports, student changes, invitations and result uploads skip a second
+  page load. Result uploads can recover after an interrupted save.
+
+### Database and maintenance
+
+- The database checks the account role once per query on busy lists and
+  reports. Access to each class, student and subject is still checked.
+  Tutor registers check class assignments together and skip substitute
+  checks for sessions without a substitute.
+- Fresh installations grant access to profiles and grades according to role.
+  Only admins can record dismissals. Retrying a dismissal keeps the original
+  time and staff member. Dismissal notices, acknowledgements and family
+  disclosures omit Study Space.
+- Storage cleanup checks that abandoned uploads are gone before removing
+  tracking records. Stalled folders can be retried. Empty folders need
+  fewer requests.
 - The Linux station verifies its account, renews expired sessions and streams
   tap results to the display. NFC remains on hold.
-- The staff guide and pilot checklist use invented demo data. The web and iOS
-  demos reset separately. CSV import verifies consent and saves up to 100
-  records per request. Staff can correct just the rejected rows, review
-  them and retry. Imports, student changes, invitations and result uploads
-  skip a second page load. Result uploads can recover after an interrupted save.
 - Updated web dependencies, Android build tools and iPad build checks.
-  CI now checks access rules, migrations, client boundaries, release inputs,
-  database dependencies and races between attendance updates and class closure.
-  Browser checks cover keyboard use, import recovery and the compressed
-  JavaScript size of seven routes.
-- Storage cleanup verifies that abandoned uploads are gone before removing
-  their tracking records. Stalled folders leave the job available for retry.
-  Empty folders need fewer requests.
+  CI checks access rules, migrations, client boundaries, release inputs,
+  database dependencies and simultaneous attendance edits and class closure.
+- Browser checks cover keyboard use, import recovery and the compressed
+  JavaScript size of seven routes. Queue tests exercise encrypted storage
+  even on unsigned iOS simulators.
 
-The rollout of 062–075 and device checks are tracked in [HUMANS.md](HUMANS.md).
+See [release checks](HUMANS.md#production-decisions-and-release-holds) for
+migrations 062–075 and the remaining device tests.
 
 ## 1.1.3 — 2026-08-17
 
-- Shipped Android `1.1.3` (`versionCode` 6) to Firebase App Distribution and
-  iOS `1.1.3` (`CFBundleVersion` 8) to TestFlight. Source commit before the
-  version bump: `c2abd6e`.
-- Documented the approved “Every child accounted for” product direction: a
-  two-month, sub-50-child September pilot of the existing core; offline
-  correction ordering as a pre-pilot blocker; and the evidence-gated path to an
-  authoritative expected roster, Web Accountability Board + Exception Inbox,
-  handoff evidence, parent assurance, and minimal child context. Payments,
-  accounting, payroll, CRM, and broad ERP scope remain excluded.
-- Removed the completed dashboard mock from the live documentation tree, cleared
-  shipped work from the next-build queue, corrected stale architecture paths,
-  and retired merged or abandoned remote branches.
-- `production-security` required reviewer is now `EdmundLimBoEn` only (self-review
-  allowed). `waynetay` and `winson-lebron` were listed but not active, which left
-  Remote security checks and Advisor watch waiting.
-- Format `cleanup-student-storage` so the Edge Functions CI `deno fmt` gate passes
-  (broken since that function landed on 2026-08-05).
-- Reject NRIC/FIN in parent and staff messages on the web/Android/iOS write
-  paths (notes already had this guard). The production table trigger and
-  `send_parent_message` body from migration 057 are still HUMANS.md §73.
-- Pin web transitive overrides to patched `brace-expansion` 5.0.9, `nanoid`
-  3.3.18, and `js-yaml` 4.3.1 (`nanoid` 3.3.17 is in GHSA-2v37-7h3g-55p8).
-- Refactored agent/contributor documentation around a concise change workflow:
-  root `AGENTS.md` now owns durable invariants and change seams, detailed kiosk
-  semantics have one domain reference, QA and port handoff procedures have one
-  canonical runbook each, and volatile migration counters were removed from
-  documentation. Re-verified migration 056 directly in production on 2026-08-11;
-  no reapplication was required.
-- Android: wire `absence_informed` through mark/sync/retrospective/roster/kiosk
-  (Informed / Did not inform; Mark Rest Absent = no notice). Status enum unchanged;
-  parents still never see the flag. Decode-safe optional `late_reason` on roster
-  rows only (no late-reason UI yet).
-- Android Students tab opens a rolling 12-month year-detail sheet (by-class
-  summary + recent register, cap 50), separate from the 30-day roster profile
-  sheet; tutor caption when role is not admin.
-- Web: roster and sign-in board can mark Absent as informed vs no notice
-  (`absence_informed`); status badges / student recent register show the three-way
-  labels; CSV export includes the column. Parent surfaces unchanged.
-- Web student detail (admin + mobile) uses a rolling 12-month by-class summary
-  aggregated from session history (matching iOS), with a tutor caption on mobile
-  when the viewer is not admin.
-- Split Absent into informed vs did not inform via companion column
-  `attendance_records.absence_informed` (migration 056, applied to prod
-  2026-08-07). Status domain stays present/late/absent; iOS kiosk/roster can
-  set and show the flag; offline sync and retrospective RPCs carry it; parents
-  never see it.
-- iOS Students tab rows open a year-detail sheet (by-class summary + recent
-  register over a rolling 12 months), with a tutor caption when RLS scopes the
-  view to classes they teach.
-- Flipped root agent knowledge to `AGENTS.md` (with `CLAUDE.md` stubbing
-  `@AGENTS.md`, matching `web/`); added `NEXT_BUILD_CHANGES.md` as the planned
-  next-build queue. Verified 2026-08-06 staff feedback against prod/clients:
-  excused/E already merged (055); pending = Not Here Yet + retrospective
-  (flag ON in prod); queued informed/uninformed absent and native Students
-  detail mirroring web `students/[id]`; fixed stale README “P/A/L/E” wording.
-- Bridged high-priority automated coverage gaps: study-space exclusion contracts
-  for staff attendance history (iOS/Android query constants + tests), migration/
-  view source contracts and optional SQL for `attendance_summary` / parent
-  summary, Deno unit tests for notify-parent payload validation and
-  cleanup-student-storage UUID path matching (pure helpers extracted from edge
-  handlers), plus removal of Finder-duplicate junk that polluted suite scans
-  and Android BuildConfig compiles.
-- Fixed iOS kiosk reloads for students dismissed from multiple same-day classes;
-  the latest dismissal now wins instead of duplicate student keys crashing.
-- Trimmed the web app by removing its compatibility query barrel, generic chart
-  framework, unused public exports, and four unnecessary direct dependencies;
-  mobile pages now share one request-cached profile/class mapping path, and
-  Android CI now runs the platform lint task.
-- Retired the legacy AltStore/development-export path, redundant Android clean
-  script, duplicate iOS export plist, and obsolete Phase 2/3 RLS plan.
-- Consolidated all unmarked attendance into one “Not Here Yet” state across iOS,
-  Android, web, and Supabase. Clearing attendance now deletes the row through
-  an actor-bound, replay-safe RPC; reports use Present, Late, and Absent only.
-- Moved the web Add Student tile to the first student-grid slot and removed the
-  duplicate yellow header action.
-- Restored the web Users “Remove” action after the table redesign hid it
-  (hover-only control with no `group` parent).
-- Added staff pre-pilot readiness checklist (`docs/test-kit/PRE_PILOT_CHECKLIST.md`)
-  and rewrote the staff test-kit guides (guide, 15-minute script, pre-pilot) in
-  informal first-person voice: what must work before real kids, what’s simply
-  not ready yet if still off, go/no-go without product-brochure tone.
-- Web admin dashboard visual pass aligned to the approved dashboard mock:
-  exact navy/marigold/cream hex palette, cream surface shell, sidebar
-  squircle/expand motion, draft status badges (On time / Not Here Yet), Today
-  paired present/late bar chart + quick actions, Analytics by-class progress
-  rows + student risk bands, Students marigold Add + dashed add-card, Messages
-  chat bubbles/unread marigold, Users team table + invite side card. Keeps Lato
-  + Fredoka (not Elms Sans). No schema or new product features.
-- Fixed `sync_attendance_test` after migration 054’s staff role gate: the offline
-  sync integrity suite authenticates as seed admin, binds receipt actors to that
-  principal, and uses the session-lifecycle write flag when fixture-ending a
-  session.
+- Uploaded Android build 6 to Firebase App Distribution and iOS build 8 to
+  TestFlight. Both used `c2abd6e` before the version bump.
+- The centre planned a two-month September pilot for fewer than 50 students.
+  Before starting, staff needed to verify that delayed offline edits could
+  not overwrite newer corrections. The [roadmap](ROADMAP.md) lists the
+  proposals to revisit after the pilot, from class lists to pick-up records
+  and family messages. Finance, payroll, sales and general business software
+  remained out of scope.
+- Removed the dashboard mock and completed tasks, fixed architecture links
+  and retired merged or abandoned branches.
+- At release time, `EdmundLimBoEn` became the sole `production-security`
+  reviewer with self-review allowed. Two inactive reviewers had delayed
+  Remote security checks and Advisor watch.
+- Fixed the `deno fmt` failure in `cleanup-student-storage` that began on
+  2026-08-05.
+- All three apps began rejecting NRIC and FIN numbers in staff and parent
+  messages as well as notes. [HUMANS.md](HUMANS.md) §73 tracks the database
+  trigger and `send_parent_message` changes in migration 057.
+- Pinned `brace-expansion` 5.0.9, `nanoid` 3.3.18 and `js-yaml` 4.3.1.
+  The previous `nanoid` 3.3.17 was affected by GHSA-2v37-7h3g-55p8.
+- Consolidated contributor instructions, kiosk behaviour, testing and
+  cross-platform changes into separate guides. Removed migration counts.
+  The 2026-08-11 production check confirmed migration 056 was already in place.
+
+### Absences and student history
+
+- Android began saving advance notice with absences at the kiosk, in
+  registers, during sync and when editing past sessions. Marking the rest
+  of a class absent records no notice. Android could read an optional
+  `late_reason` but had no control for entering it.
+- **Students** on Android shows 12 months by class and up to 50 recent marks.
+  The profile opened from a register covers 30 days. Tutors see a note about
+  their access.
+- Web registers and the sign-in board let staff record whether a family gave
+  notice. Badges, recent records and CSV exports show the distinction.
+  Parent views stayed the same.
+- The website added the same 12-month class summary as iOS, with an access
+  note for tutors on mobile.
+- Migration 056, applied on 2026-08-07, added
+  `attendance_records.absence_informed`. The iOS kiosk, register, offline
+  sync and edits to past sessions use this staff-only field. The report
+  categories stayed **Present**, **Late** and **Absent**.
+- **Students** on iOS shows each class and recent marks over 12 months.
+  Tutors see a note when the list covers only their classes.
+
+### Other changes
+
+- Moved instructions into `AGENTS.md` and linked them from `CLAUDE.md`.
+  The August 6 staff review confirmed migration 055 had retired **Excused**,
+  unmarked students appeared as **Not Here Yet** and past sessions were
+  editable. The team corrected the README and added absence notice and
+  student history to the build plan in `NEXT_BUILD_CHANGES.md`.
+- Added tests for Study Space exclusions in mobile history, attendance and
+  parent summaries, `notify-parent` inputs and `cleanup-student-storage` paths.
+  Removed duplicate files that interfered with tests and Android builds.
+- Fixed an iOS kiosk crash when a student had several dismissals on one
+  day. The card shows the latest dismissal.
+- Removed unused web queries, charts, exports and four dependencies. Mobile
+  web pages reuse profile and class data within a request. Android CI added lint.
+- Removed the AltStore export, duplicate iOS export settings, Android clean
+  script and outdated database access plan.
+- All apps now use **Not Here Yet** for an empty mark. Clearing a mark
+  deletes its record. The database checks who requested the change and
+  handles retries without clearing a newer mark.
+- Moved **Add Student** to the first tile on the website and removed the
+  duplicate header button.
+- Restored the hidden **Remove** button on the web **Users** page.
+- Added the [pilot checklist](docs/test-kit/PRE_PILOT_CHECKLIST.md) and
+  revised the staff guide and 15-minute rehearsal to cover what staff
+  needed to check before using real records.
+- Updated the web dashboard colours, sidebar, status badges and attendance
+  charts. Also revised class and student summaries, student creation, unread
+  messages and invitations. The fonts and database schema stayed the same.
+- Updated `sync_attendance_test` for migration 054. The test signs in as the
+  seed admin, records that account on sync receipts and uses the session
+  controls to end test classes.
 
 ## 1.1.2 — 2026-07-31
 
-- Bugfixes, security fixes, and more.
-- Fixed Android AttendanceService/kiosk data-source wiring after the modular
-  split (retrospective session facade syntax, cross-source kiosk/roster calls)
-  so release builds compile again.
-- Quieted Dependabot version-update spam: monthly grouped patch/minor PRs,
-  single web package manager (Bun / `bun.lock`; removed `package-lock.json` and
-  npm Dependabot), ignored auto major bumps for tooling
-  (TypeScript/ESLint/`@types/node`/Next/React), and enabled Dependabot security
-  updates so vulnerability PRs still open immediately. CI/deploy/docs gates use
-  `bun install --frozen-lockfile` + `bun audit` / `bun run test|lint|build`.
-- Internal behaviour-preserving refactor: split native kiosk screens and
-  security policy modules, modularize AttendanceService behind stable facades,
-  split the Android student profile sheet, and turn `web/lib/queries` into a
-  compatibility barrel with domain modules; added characterization tests for
-  kiosk PIN/lockout policy, student-profile tab/state rules, and web
-  attendance/audit pure helpers.
-- Security hardening (2026-07-29 scan): parent result-slip signed URLs require a
-  canonical student path prefix; bulk student import is capped at 500 rows;
-  invite/login Auth errors are sanitized; admin message/audit PostgREST filters
-  validate UUIDs/timestamps; migration 054 gates study-space roster, offline
-  sync staff role, parent-link role, and device-token ownership; iOS kiosk PIN
-  compare is constant-time; Android disables cloud backup of app data.
-- Restored the Android student-management entry point for consent status,
-  subject-access export, and other PDPA data controls.
-- Refreshed supported Android, iOS, and web dependencies, including AGP 9.3
-  with built-in Kotlin, Supabase Swift 2.53, Next 16.2.12, and React 19.2.8;
-  synchronized npm/Bun locks and retained incompatible ESLint 10/TypeScript 7
-  upgrades for a later toolchain release.
-- Fixed local/CI seed replay across the Singapore-midnight boundary by deriving
-  the sample session date in the same timezone as session lifecycle guards.
-- Redesigned the web admin Today dashboard as a compact, card-free daily
-  attendance register while preserving the existing TAVA type and colour system.
-- Encrypted pending attendance queues with per-install Keychain/Keystore
-  AES-GCM keys on iOS and Android, including verified migration from the former
-  plaintext account-owned envelope and tamper-detection tests; removed Android
-  biometric context-cast and nullable date/document/session crash paths.
+This release fixed Android builds and changed how both mobile apps protect
+unsent attendance.
+
+- Fixed Android release builds by repairing calls between the kiosk,
+  registers and the service for editing past sessions.
+- Switched web installs and checks to Bun and removed the npm lockfile.
+  Dependabot groups minor updates and patches monthly, leaves major tooling
+  upgrades for manual review and opens security updates immediately.
+- Split up the kiosk screens, PIN checks, attendance services, Android
+  student profile and web queries. Added tests for lockouts, profile tabs,
+  attendance and audit history.
+- The July 29 fixes restricted result links to the student’s folder, capped
+  imports at 500 rows, hid sign-in and invitation error details, and checked
+  IDs and dates in message and audit filters. Migration 054 tightened access
+  to Study Space, offline sync, parent links and device tokens. iOS adopted
+  constant-time PIN comparison. Android disabled cloud backup of app data.
+- Restored Android access to consent status, personal data exports and
+  other privacy controls.
+- Updated Android Gradle Plugin to 9.3 with built-in Kotlin, Supabase Swift
+  to 2.53, Next.js to 16.2.12 and React to 19.2.8. Deferred ESLint 10 and
+  TypeScript 7 because of compatibility issues.
+- Fixed test data setup around midnight by using Singapore dates for both
+  sample classes and session checks.
+- Changed **Today** on the web to a compact daily register.
+
+### Accounts and offline attendance
+
+- iOS and Android encrypted pending marks with a separate AES-GCM key for
+  each installation. Tests cover migration from plain text and detection
+  of modified data. Fixed Android crashes during biometric unlock and when
+  dates, documents or sessions were missing.
 - Rotated the production App Review admin password and synchronized the new
   credential to App Store Connect without storing it in the repository.
-- Made Android kiosk PIN throttling atomic and fail closed for every caller,
-  with accurate lockout UI/tests; pull-request CI now runs web security
-  regressions, and production-secret workflows declare the reviewer-gated
-  environment that operators must protect before merge.
-- Patched the web dashboard's Next.js and transitive dependency advisories;
-  Android auth sessions and PKCE verifiers now migrate from plaintext
-  SharedPreferences into Android Keystore-backed AES-GCM storage. Audited and
-  refreshed all operational runbooks against the current migrations, CI,
-  release paths and security boundaries; staff guidance no longer promises
-  infallible offline sync, and the breach plan now has evidence-preserving
-  containment and current PDPC notification criteria.
-- Restored superadmin feature-flag updates behind the database RLS boundary and
-  added regression coverage for ordinary-admin no-op writes; refreshed
-  vulnerable transitive web dependencies used by CI/build tooling.
-- Added a superadmin-only dashboard export that downloads a full operational
-  data snapshot as a ZIP of CSV files, while excluding internal Study Space
-  attendance and private file contents.
-- Closed database authorization gaps around future tutor assignments,
-  substitute tutors, attendance rosters/actor timestamps, historical edits,
-  delayed offline replays, parent safe-column RPCs, account-role escalation,
-  messages/result slips, atomic correction review, and feature-flagged writes;
-  rotated identifiers during student pseudonymisation while documenting that
-  retained session chronology is not guaranteed anonymous.
-- Made current-session creation, start/end, notes, class discovery, and roster
-  access shaped/server-timed. Ended sessions cannot reopen, and explicit
-  capabilities keep recent substitute history read-only without dead controls;
-  native student-profile loads are identity-bound and result-slip controls are
-  limited to parents/admins.
-- Locked down private uploads with canonical paths, server-side size/MIME
-  limits, rate-limited signed-upload intents, content signatures, atomic
-  finalization, server-minted downloads, service-role-only erasure, a race-safe
-  pre/post Storage sweep, and a durable retry/intent cleanup worker; native
-  erasure now fails closed to the trusted web path.
-- Hardened kiosk mode against navigation, restart, background, context-menu,
-  PIN-reset, and Siri/Shortcuts bypasses; sensitive native screens no longer
-  appear in screenshots or app-switcher previews.
-- Added exact-origin web security headers, stronger account password defaults,
-  dedicated-secret push validation, clean dependency audits, redacted
-  current-tree/staged credential scanning, and pinned/least-privilege CI with
-  Edge checks, migration/SQL regressions, and explicit production
-  privilege/RLS/Storage assertions.
-- Bounded analytics ingestion and parent device registration behind database
-  RPCs; capped per-user volume/fan-out and isolated APNs/FCM setup, transport
-  failures, timeouts, and stale-token cleanup.
-- Bound native pending attendance to the originating account, purged unsafe
-  legacy/mixed queues, cleared on sign-out, and rechecked ownership before sync.
+- Fixed Android PIN attempt counting and lockout messages. Added lockout
+  tests, web security checks on pull requests and a protected environment
+  for workflows that use production secrets.
+- Patched Next.js and related packages. Android moved sign-in sessions and
+  PKCE verifiers from plain text to AES-GCM storage using Android Keystore.
+  Updated the release instructions, staff advice for failed syncs and breach
+  plan for preserving evidence and assessing notification requirements.
+- Restored superadmin access to feature switches and tested that ordinary
+  admins cannot change them. Updated web build dependencies.
+- Superadmins can download a ZIP of CSV files from the dashboard. It omits
+  Study Space attendance and the contents of private files.
+- Fixed permission checks for assignments, substitutes, registers, timestamps,
+  past edits, offline sync, parent data, role changes, messages, results,
+  corrections and optional features. Pseudonymisation now replaces student
+  identifiers. Session history can still identify a student.
+- The server checks access and timing for sessions, class lists, notes and
+  registers. Closed classes stay closed. Recent substitute history is read-only.
+  Mobile profile requests check the account. Only parents and admins can
+  manage result slips.
+- The server checks upload paths, size, type and file contents, limits upload
+  requests and issues download links. It saves the file record and completes
+  the upload together. Erasure runs through the web service, checks storage
+  before and after deletion and retries unfinished cleanup.
+- Fixed kiosk access through navigation, restarts, app switching, menus,
+  PIN resets and Siri shortcuts. Protected sensitive screens in screenshots
+  and app previews.
+- Restricted web origins, strengthened password defaults and added a separate
+  secret for push requests. CI added dependency and credential scans, pinned
+  actions, reduced permissions and tests for Edge functions, migrations,
+  database permissions and storage rules.
+- Limited analytics events and parent device registrations per user.
+  Apple and Firebase notification delivery now handle configuration errors,
+  timeouts and expired device tokens independently.
+- Mobile apps discard pending attendance from mixed or unidentified accounts,
+  check the owner before sync and clear local marks at sign-out.
 
 ## 1.1.1 — 2026-07-21
 
-- Added feature-flagged retrospective session management on iOS and Android: authorised
-  staff can create and edit past sessions, correct ended attendance online,
-  and add visible students to one session without changing enrolment.
-- Added a mobile-first staff web app under `/mobile/*` with role-aware class
-  and student management, session start/resume/end controls, live attendance
-  marking, session notes, grades, enrolments, and an admin sign-in board with
-  the native app's automatic late/on-time decision.
-- Native parent portal Phase 2 (iOS + Android, behind `parent_portal`): each
-  child opens with Attendance / Results / Messages tabs; parents submit
-  text-only result slips (pending/acknowledged), and message TAVA per child.
-  No native file upload; study-space attendance stays excluded.
-- Web parent portal Phase 2 (behind `parent_portal` flag): parents upload
-  result slips and message the centre per child; admin gets `/messages` and
-  `/result-slips` pages (reply, mark read, acknowledge slips). Migration 035
-  adds the parent INSERT policies (result_slips + storage, messages),
-  thread indexes, and per-parent message privacy when siblings share a child.
-- Admin web `/users`: link/unlink students to parent accounts inline via the
-  existing `link_parent_student`/`unlink_parent_student` RPCs (first UI for
-  `parent_student_links`).
-- Admin web Activity feed now resolves entity names — entries read
-  "Edmund edited Class: Sec 2 Math" instead of raw table/column names, with
-  friendly changed-field subtitles.
-- Added atomic student creation with mandatory consent attestation across web,
-  iOS, and Android; direct student inserts and consent-ledger mutations are now
-  blocked.
-- Hardened tutor grade access, Study Space report/export exclusion, account
-  invitation privileges, and App Intent kiosk authorization.
+- With past sessions enabled, authorised staff on iOS and Android can add
+  or edit a previous class, correct attendance online and add a student to
+  one session without changing enrolment.
+- Added the staff website under `/mobile/`. Staff can manage classes,
+  students and enrolments, run sessions, take attendance and enter notes
+  and grades according to their role. The admin sign-in board marks late
+  arrivals the same way as the mobile apps.
+- With `parent_portal` enabled, parents on iOS and Android can see attendance,
+  submit results as text, check whether staff acknowledged them and message
+  the centre about each child. Study Space attendance stays private.
+- On the web, the same switch allows file uploads and messages. Admins can
+  reply, mark messages read and acknowledge results in `/messages` and
+  `/result-slips`. Migration 035 added upload and message permissions, indexed
+  conversations and kept messages separate for parents linked to the same child.
+- Admins can link or unlink students and parent accounts on `/users`.
+- The **Activity** feed shows names and which fields changed.
+- All three apps save the student and the admin’s consent confirmation
+  together. The database blocks direct student inserts and consent edits.
+- Tightened checks on tutor access to grades, Study Space exclusions from
+  reports and exports, account invitations and kiosk shortcuts.
 - Removed student identifiers from push notifications, analytics error details,
   and successfully synced Android offline-attendance cache entries.
-- Explicit erase/anonymise flows delete student photos and result slips from
-  Storage; migration 038 later added durable retries for scheduled retention.
+- Erasing or anonymising a record removes the student’s photos and result
+  slips from storage. Migration 038 later added retries for scheduled cleanup.
 - Added regression coverage for kiosk App Intent authorization, analytics
   redaction, and Android offline-cache cleanup.
-- Release preparation now reports changes since the prior build and requires an
-  explicit user-selected marketing version before any release mutation.
+- Release preparation lists changes since the previous build and waits for
+  the maintainer to choose a version before updating files.
 
 ## 1.1 — 2026-07-16
 

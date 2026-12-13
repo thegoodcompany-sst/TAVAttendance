@@ -1,36 +1,60 @@
 # Run TAVA locally
 
-Use a disposable Supabase project with invented records. From the repository
-root, with Docker and the Supabase CLI installed, run `supabase start`.
-To rebuild the **local** database from the migrations and seed, run
-`supabase db reset --local`. This erases the local database.
+## Try the web app
 
-Use the local API URL and public client key in each client. Keep the files
-below private. The web server also needs a local service key for invitations
-and storage cleanup.
-
-## Web
+With Bun and Node.js installed, start at the root of a fresh checkout.
+The demo works with the sample settings and needs no Supabase server.
 
 ```sh
 umask 077
-cp -n web/.env.local.example web/.env.local
 git config core.hooksPath .githooks
+cd web
+test -e .env.local || cp .env.local.example .env.local
+bun install --frozen-lockfile
+bun run dev
 ```
 
-Fill in `web/.env.local`, then run `cd web && bun install --frozen-lockfile && bun run dev`.
-Open [the local sign-in page](http://localhost:3000/login). The demo works
-without a centre account.
+Open [the local sign-in page](http://localhost:3000/login) and select
+**Try the demo**. Use invented records throughout development.
+
+## Test accounts and sync
+
+Connect all devices to the same disposable Supabase project. To run one
+locally, start Docker and run `supabase start` with the Supabase CLI at the
+repository root. The [seed](supabase/seed.sql) gives test accounts random
+passwords. Set a local password in Supabase Studio to sign in.
+
+In `web/.env.local`, set `NEXT_PUBLIC_SUPABASE_URL` and
+`NEXT_PUBLIC_SUPABASE_ANON_KEY` to the API URL and public client key.
+Restart the dev server. Invitations and storage cleanup also need
+`SUPABASE_SERVICE_ROLE_KEY` on the server. Never put it in a client.
+
+Add database changes as new numbered [migrations](supabase/migrations/).
+To replay them on a disposable database, run `supabase db reset --local`
+from the repository root. **This replaces all local data with the seed.**
 
 ## On a device
 
-- **iOS** Copy [the example](iOS/Config.xcconfig.example) to `iOS/Config.xcconfig`.
-  Escape the URL as `https:/$()/example.supabase.co` because xcconfig starts a
-  comment at `//`. Run `cd iOS && xcodegen generate` and open the project in Xcode.
-- **Android** Use JDK 17 and the Android SDK. Copy [the example](Android/secrets.properties.example)
-  to `Android/secrets.properties`. Put a development Firebase configuration in
-  `Android/app/google-services.json`. Run `cd Android && ./gradlew installDebug`.
-- **Linux** See [station setup](station/README.md).
+Use a development URL the device can reach and the project’s public key.
+Keep populated configuration files out of Git.
 
-[CI](.github/workflows/ci.yml) contains the build and test commands, including
-the disposable Android configuration for local tests. [Centre decisions](HUMANS.md)
-tracks release approvals and hardware checks.
+- **iOS.** On a Mac, copy [the example](iOS/Config.xcconfig.example) to
+  `iOS/Config.xcconfig`. Write the URL as `https:/$()/example.supabase.co`
+  because `//` starts a comment. Open `iOS/TAVAttendance.xcodeproj` in Xcode.
+  If you edit `iOS/project.yml`, run `cd iOS && xcodegen generate`.
+- **Android.** Use JDK 17 and Android SDK 37.1. Copy
+  [the example](Android/secrets.properties.example) to `Android/secrets.properties`.
+  Put the development Firebase configuration in `Android/app/google-services.json`.
+  Run `cd Android && ./gradlew installDebug` with a device connected.
+- **Linux.** See the [NFC station instructions](station/README.md).
+
+## Before opening a pull request
+
+For web changes, run `bun run test`, `bun run lint` and `bun run build` in
+`web/`. Keep the mobile source directories alongside it. Some web tests
+check all three apps. [CI](.github/workflows/ci.yml) lists the other checks
+and the disposable Android test settings.
+
+For product changes, add a bullet under [Unreleased](RELEASE_NOTES.md#unreleased).
+Follow the [project instructions](AGENTS.md). Production changes, releases
+and feature switches each require [approval](HUMANS.md).

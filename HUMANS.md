@@ -1,13 +1,15 @@
-# Centre decisions and handoffs
+# Centre approvals and release checks
 
-**Real student data waits for privacy sign-off. The centre lead decides pilot GO.**
-Production changes, releases and feature switches each need separate approval.
+**Use invented records until the privacy approvals are in place.** The centre
+lead decides whether to [start the pilot](#attendance-pilot). Production
+changes, releases and feature switches each need separate approval.
 
-The numbers match the original ledger, including both uses of §38 and §59.
-Dated checks describe that day only. Earlier receipts are in Git at
-`30e22bd:HUMANS.md`.
+Dates describe past plans and checks. For the original numbering, including
+the two uses of §38 and §59, see `git show 30e22bd:HUMANS.md`.
 
-## Before enrolment · 2026-07-12 and 2026-07-13
+## Before enrolment
+
+Privacy checklist from 12–13 July 2026
 
 - [ ] **§1, §25, §40, §46** Appoint and register the Data Protection Officer
   (DPO). Publish a business contact and replace the placeholders in the
@@ -24,31 +26,32 @@ Dated checks describe that day only. Earlier receipts are in Git at
   `policy_documents` and verify the public page and apps show it.
 - [ ] **§3, §48, §49** Have counsel confirm guardian consent covers minors and
   all six purposes. Distribute the approved pack and retain each signed form.
-- [ ] **§41, §50** Before each child's first class, an admin checks the signed
-  form and attests consent in the app. On `/students/import`, verify consent
-  for every student in the batch before ticking the box.
+- [ ] **§41, §50** Before a student’s first class, an admin checks the signed
+  form and records consent in the app. On `/students/import`, check each
+  student’s form before ticking the box for the batch.
 
-## Staff trial and pilot · September 2026 plan
+## Attendance pilot
 
-- [ ] **§39, §54b** Confirm the start date and secure roster for two or three
-  classes. The approved scope is two months at one centre with fewer than 50
-  children. Record sessions, expected attendance and devices. Assign centre
-  and desk leads, tutors and a product observer who does not run the session.
-- [ ] **§53, §54, §55** Give staff the [guide](docs/test-kit/STAFF_GUIDE.md)
-  and access to the isolated synthetic demo. Use it for orientation and optional
-  screenshots. Keep trial records out of production.
-- [ ] **§42, §63** Before handover, launch the approved TestFlight build on
-  the centre iPad. Verify admin coverage, device lock, Guided Access and a
-  staff-only kiosk PIN. The PIN leaves a full admin session on the device.
-  Resolve the remaining risk with a restricted kiosk identity and server
-  permissions. Confirm the device protections available for each kiosk key.
-- [ ] **§54b** Resolve §62–§64 and prove a delayed offline mark cannot replace
-  a newer correction on the installed build. Run the
-  [pre-pilot checklist](docs/test-kit/PRE_PILOT_CHECKLIST.md) with the desk,
-  tutors and web admin. Prepare paper rosters and a private exception register.
-  Rehearse switching to paper when the kiosk loses connectivity and reconciling
-  tutor pending marks before sign-out or closure. Record the lead's dated
-  GO or NO-GO there. Limit the pilot to today's kiosk, tutor roster and dashboard.
+The September 2026 plan covers two months at one centre, with two or three
+classes and fewer than 50 students. Test the kiosk, tutor registers and
+website. The [card reader](#arrival-station) is a separate proposal.
+
+- [ ] **§39, §54b** Confirm the start date and keep the class lists private.
+  Record session times, expected attendance and devices. Name the centre
+  lead, desk lead, tutors and an observer who won’t run the class.
+- [ ] **§53, §54, §55** Give staff the [guide](docs/test-kit/STAFF_GUIDE.md).
+  Use the [demo](README.md#try-the-demo) for practice and any screenshots.
+  Keep test records out of production.
+- [ ] **§42, §63** Open the approved TestFlight build on the centre iPad.
+  Confirm an admin is available. Check the device lock, Guided Access and
+  staff-only PIN.
+  Locking the kiosk still leaves an admin signed in. Restrict the kiosk
+  account and its server permissions. Check how each device protects its key.
+- [ ] **§54b** Complete §62–§64. Have the desk lead, tutors and web admin
+  run the [pilot checklist](docs/test-kit/PRE_PILOT_CHECKLIST.md) on the
+  installed builds. Check that delayed marks cannot overwrite corrections,
+  practise switching to paper and sync all phones before closing class or
+  signing out. Record the centre lead’s decision and date on the private copy.
 
 ## Accounts and operations · 2026-07-21 review
 
@@ -97,36 +100,44 @@ Dated checks describe that day only. Earlier receipts are in Git at
   against live grants and policies. Hold dependent releases until schema,
   security, drift and advisor checks pass. A failed check gives no permission
   to deploy NFC.
-- [ ] **§87 · 2026-10-23** The December local rehearsal reproduced four
-  pre-062 races. After reapplication, 24 cases passed for assigned tutors
-  and substitutes. Confirm the same behavior on two installed clients.
-- [ ] **§77 · 059 remains on hold.** Wait for 2026 pilot evidence and explicit
-  production approval. If authorized, **immediately reapply 061 then 063
-  after 059**, even if previously applied. Verify role checks and Study Space
-  exclusions before any NFC use. Keep `nfc_sign_in` off.
-- [ ] **§78, §79** After approval, provision a dedicated `arrival_station`
-  account exclusively on the [station](station/README.md). Buy and image the
-  box, reader and compatible cards. Keep admin and service credentials off it.
-- [ ] **§80** NFC activation requires a separate decision after pairing,
-  hardware, the iPad name override and paper fallback pass a centre drill.
-- [ ] **§68, §82** Test authenticated CSV import and superadmin ZIP export
-  with synthetic data. Retry only corrected skipped rows. Allow for changes
-  between exported tables. After an approved release, verify live CSP origins,
+- [ ] **§87 · 2026-10-23** End a class on one device while marking or clearing
+  attendance on another. If the class closes first, the edit must fail and
+  the saved mark must stay intact. December tests reproduced four failures
+  without 062. With 062 restored, all 24 cases passed for tutors and substitutes.
+- [ ] **§68, §82** Test CSV import and superadmin ZIP export with test accounts
+  and invented records. Check unconfirmed rows against the student list
+  before retrying. Correct and resubmit only the skipped rows. Tables can
+  change during export. After an approved release, verify live CSP origins,
   HSTS, framing, referrer, permissions and content-type protections.
+- [ ] **§89 · 2026-12-12** Review and approve the pending schema changes before
+  any release that depends on them. Leave [059 on hold](#arrival-station).
+  Verify the [migrations](supabase/migrations/) in order.
+  - **062–065** Check class closure, tuition-only family data, kiosk reads
+    and saves, and session preparation.
+  - **066–071** Check web account details, imports, dismissals, app health,
+    role checks and attendance trends.
+  - **Before 072**, save the grants on profiles, grades and dismissals so a
+    rollback can restore access.
+  - **072–075** Check client access, tutor and substitute permissions, the
+    dashboard and preservation of hidden notes.
+  - Check protected production reports and run Advisor watch for the reviewed
+    commit. Rehearse a busy arrival on iPad and Android. Check the correction
+    prompts, verify the marks online and practise switching to paper.
 
-- [ ] **§89 · 2026-12-12** Before any dependent release, review and approve the
-  pending schema changes. Verify 062 (session closure), 063 (tuition-only
-  family data), 064 (kiosk reads and saves), 065 (session preparation),
-  066 (web account details), 067 (student imports), 068 (dismissal safety),
-  069 (app health), 070 (role checks), 071 (attendance trends), 072
-  (client access), 073 (tutor and substitute checks), 074 (staff dashboard)
-  and 075 (preserve hidden notes) in order. Save the existing grants on
-  profiles, grades and dismissals before 072 so a rollback preserves prior access.
-  Verify protected production reports and run Advisor watch for
-  the reviewed commit. Leave 059 on hold.
-  Compare a busy class arrival on real iPad and Android devices, check
-  the correction prompts and verify the result on the website. Confirm the
-  desk can still switch to paper during a network outage.
+## Arrival station
+
+**Migration 059 is on hold. Keep `nfc_sign_in` off.**
+
+- [ ] **§77** Wait for the 2026 pilot results and explicit production approval.
+  If authorised, **immediately reapply 061 then 063 after 059**, even if
+  previously applied. Verify role checks and Study Space exclusions before
+  any NFC use.
+- [ ] **§78, §79** After approval, buy the box, reader and compatible cards.
+  Install the [station](station/README.md) with its own `arrival_station`
+  account. Keep admin and service credentials off the device.
+- [ ] **§80** Rehearse pairing cards, using the reader, signing in by name on
+  the iPad and switching to paper. Enabling NFC needs separate approval after
+  the rehearsal passes.
 
 ## Device and distribution checks
 
@@ -172,8 +183,7 @@ Use disposable fixtures and authorized test accounts for signed-in checks.
 
 ## Separate feature approvals
 
-Each switch affects every client. Confirm readiness on all affected platforms
-and relaunch mobile apps after a change.
+Check each platform that uses the switch. Relaunch mobile apps after a change.
 
 - [ ] **§16** Decide on photos separately. Before parent access, test assigned
   children only, tuition-only attendance, PDF and image upload, opening and
@@ -186,9 +196,9 @@ and relaunch mobile apps after a change.
   and a dedicated Edge/Vault invocation secret for `notify-parent`. Verify the
   replacement before retiring the old bearer. Test Android permission, both
   delivery paths and the dismissal and safely-home loop before approving push.
-- [ ] **§58, §59** Decide on analytics rollout and verify Android CI, event
-  purge, activity and health views. Retrospective sessions were enabled on
-  2026-08-06. Staff practice on devices remains useful.
+- [ ] **§58, §59** Decide whether to enable analytics. Check Android CI,
+  event cleanup and the activity and health views. Editing past sessions
+  was enabled on 2026-08-06. Practise a correction on a test device.
 
 ## Notes from completed checks
 

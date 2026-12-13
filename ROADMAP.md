@@ -1,35 +1,38 @@
-# Centre priorities
+# Attendance roadmap
 
-## Trial
+## Pilot the current apps
 
-The centre lead owns the decision to start. Edmund observes. Give each session
-a named desk lead. At one centre, follow fewer than 50 children for two months.
-Test tap-name sign-in, tutor marking, offline recovery, paper fallback and web
-reconciliation. Record missing or contradictory information privately using the
-[pilot checklist](docs/test-kit/PRE_PILOT_CHECKLIST.md).
+One centre, fewer than 50 students, two months. The centre lead decides
+[when to start](docs/test-kit/PRE_PILOT_CHECKLIST.md). A volunteer runs the
+desk each session. Edmund observes.
 
-## Decisions after the trial
+Check whether staff can spot missed sign-ins, switch to paper during outages
+and correct the class registers. When a phone reconnects, an older mark must
+never overwrite a newer correction.
 
-Start with the observed failures. Expand only where the change would help
-staff take a safer action.
+## Proposals to review after the pilot
 
-1. Agree on one calendar and expected roster for all clients, including
-   holidays, cancellations, extra sessions and corrections.
-2. Give admins a web attendance board and exception inbox, disabled until
-   approved. Show confirmed facts from a single permission-checked read.
-   Make a failed refresh obvious. A stale board cannot give the all-clear.
-3. Establish where staff responsibility ends before recording handoffs.
-   A dismissal alone cannot establish that a child reached home.
-4. Choose one family notification and one channel after consent review.
-   Track receipt separately from sending. Bring delivery failures to staff.
-5. Keep longer-term context only when a specific fact has changed a staff
-   decision. Agree who may see it, correct it and decide when to erase it.
+Use the problems staff recorded to decide which changes to make. Review them
+in this order.
 
-## Arrival station · 2027 proposal
+1. **Class lists.** Use a shared calendar so all apps agree on who’s due
+   after a cancellation, holiday, extra session or correction.
+2. **Missing marks.** Show admins missing or conflicting entries. Check
+   permissions and load entries and totals together. If a refresh fails,
+   flag the old results and never show the register as complete. Keep this
+   view off until approved.
+3. **Pick-up.** Agree when staff responsibility ends and what to record.
+   A dismissal alone cannot confirm a student reached home.
+4. **Family messages.** Review consent, then choose one event and one
+   channel. Track receipt separately from sending and show delivery failures.
+5. **Student notes.** Keep only details that changed a staff decision.
+   Agree who can read and correct them and when to delete them.
 
-Keep NFC on hold pending [centre approval](HUMANS.md). Trial a supervised
-Linux reader with a staff override and paper fallback. Keep the iPad available.
-Defer further camera QR work.
+## Card reader proposal for 2027
 
-TAVA remains a free tuition-centre tool. Payments, payroll, sales, family
-risk scores and automated safety decisions are outside its purpose.
+The [NFC station](station/README.md) needs [separate approval](HUMANS.md#arrival-station).
+Staff would supervise taps, keep the iPad for manual sign-in and use paper
+offline. Further QR work is on hold.
+
+TAVA stays free. Payments, payroll, sales, family risk scores and automated
+safety decisions are outside its scope.
