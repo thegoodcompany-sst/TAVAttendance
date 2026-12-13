@@ -1,8 +1,11 @@
 # TAVA arrival station
 
-**Production rollout is on hold.** Leave migration 059 and `nfc_sign_in`
-alone pending human approval. Start the service only for an approved pilot
-where the schema, dedicated `arrival_station` account and flag are ready.
+The station runs on a Linux box at the desk. A student taps a card and
+the screen shows the result.
+
+**NFC is on hold.** Leave migration 059 and `nfc_sign_in` alone until the
+centre gives [separate approvals](../HUMANS.md#arrival-station). Use only
+the dedicated `arrival_station` account on this device.
 
 ## Prepare the box
 
@@ -18,8 +21,10 @@ install -m 0644 systemd/tava-arrival-station.service /etc/systemd/system/
 systemctl daemon-reload
 ```
 
-The service reads the TOML. Systemd reads the password file. Rerunning
-these commands preserves both files and repairs their permissions.
+## Configure the service
+
+The station reads `config.toml`. Systemd passes the password to the service
+from `env`. These commands preserve existing settings and set file permissions.
 
 ```bash
 dir=/etc/tava-station
@@ -37,11 +42,20 @@ Set the HTTPS project URL, publishable or legacy anon key and station email
 in `config.toml`. Leave `station_password` empty. Put
 `TAVA_STATION_PASSWORD=…` in `/etc/tava-station/env`.
 
-## Pilot troubleshooting
+## Check an approved installation
 
-- Check the reader with `pcsc_scan` as `tava`. Open the cue page locally at
-  `http://127.0.0.1:8765`.
-- At sign-in, `arrival_station_tap` must return `unknown_card` for a null UID.
-  If sign-in fails, check connectivity, credentials, role and pilot status.
-  Systemd retries after 60 seconds.
-- Staff can override on the iPad. If offline, use paper and reconcile on the web.
+Start the service only after the schema, station account and NFC switch
+are ready for an approved trial.
+
+```bash
+systemctl start tava-arrival-station
+systemctl status tava-arrival-station
+```
+
+- Open `http://127.0.0.1:8765` on the station to see tap results. If the
+  reader does not respond, run `runuser -u tava -- pcsc_scan` as root.
+- If sign-in fails, check the connection, credentials, role and trial status.
+  The station checks access by calling `arrival_station_tap` with a null UID.
+  It expects `unknown_card`. Systemd retries after 60 seconds on failure.
+- Staff can sign students in by name on the iPad. If the network is down,
+  follow the [paper procedure](../docs/test-kit/STAFF_GUIDE.md).

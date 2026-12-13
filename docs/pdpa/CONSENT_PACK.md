@@ -1,11 +1,12 @@
 # TAVA Attendance — Parent/Guardian Consent Pack
 
-> **Print-ready.** Give one copy to each parent/guardian at enrolment. Derived from
-> `DATA_PROTECTION_NOTICE.md` (v1.1). The signed form is kept on file by the Centre; an
-> administrator then attests the consent in the system (this is what the app records).
+> **Draft for staff review.** Before printing, complete the Data Protection
+> Officer’s name and contact details and obtain the
+> [centre’s approvals](../../HUMANS.md#before-enrolment).
 >
-> **Before printing:** fill in the Data Protection Officer (DPO) name and contact below
-> (still a placeholder — see HUMANS.md §1). Do not distribute with the placeholder.
+> Give each parent or guardian the approved pack at enrolment. Keep the
+> signed form on file. An administrator records consent in TAVA against the
+> [Data Protection Notice](DATA_PROTECTION_NOTICE.md) (v1.1).
 
 ---
 
