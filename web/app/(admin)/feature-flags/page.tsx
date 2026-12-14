@@ -13,6 +13,7 @@ export default async function FeatureFlagsPage() {
   // guarantees user is a signed-in admin).
   if (!(await isSuperadmin(supabase))) notFound()
 
+  // bounded: One row per migration-defined feature flag.
   const { data, error: queryError } = await supabase
     .from('feature_flags')
     .select('key, enabled, description, updated_at')

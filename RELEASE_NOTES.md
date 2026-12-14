@@ -5,6 +5,9 @@ This is the source draft for mobile release notes. Keep completed changes under
 
 ## Unreleased
 
+- Web lint and CI now reject new unbounded PostgREST list reads. The 15
+  existing reads awaiting pagination are tracked in a shrinking baseline.
+
 - Web list reads page to an empty page instead of silently truncating at the
   PostgREST row cap (REL-3): the analytics per-student-per-class summary, the
   health dashboard's daily aggregates and sync telemetry, and both admin

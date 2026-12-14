@@ -60,6 +60,7 @@ export async function getAuditLog({
   const actorIds = [...new Set((data ?? []).map((row: any) => row.changed_by).filter(Boolean))]
   const actors = new Map<string, { fullName: string; role: string }>()
   if (actorIds.length > 0) {
+    // bounded: At most one actor ID per row in the 100-row audit page.
     const { data: profiles, error: profilesError } = await supabase
       .from('profiles')
       .select('id, full_name, role')
@@ -85,10 +86,12 @@ export async function getAuditLog({
   const classNames = new Map<string, string>()
   const studentNames = new Map<string, string>()
   if (classIds.size > 0) {
+    // bounded: At most one class ID per row in the 100-row audit page.
     const { data: classes } = await supabase.from('classes').select('id, name').in('id', [...classIds])
     for (const c of classes ?? []) classNames.set(c.id, c.name)
   }
   if (studentIds.size > 0) {
+    // bounded: At most one student ID per row in the 100-row audit page.
     const { data: students } = await supabase.from('students').select('id, full_name').in('id', [...studentIds])
     for (const s of students ?? []) studentNames.set(s.id, s.full_name)
   }

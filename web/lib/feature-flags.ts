@@ -10,6 +10,7 @@ export type FeatureFlagKey = 'parent_portal' | 'push_notifications' | 'student_p
  */
 const getFeatureFlags = cache(async (): Promise<Record<string, boolean>> => {
   const supabase = await createClient()
+  // bounded: One row per migration-defined feature flag.
   const { data, error } = await supabase.from('feature_flags').select('key, enabled')
   if (error || !data) return {}
   return Object.fromEntries(data.map(f => [f.key as string, f.enabled as boolean]))

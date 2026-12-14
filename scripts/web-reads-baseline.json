@@ -1,0 +1,17 @@
+[
+  "web/app/(admin)/result-slips/page.tsx AdminResultSlipsPage 'result_slips'",
+  "web/app/(admin)/users/page.tsx getTeamMembers 'profiles'",
+  "web/app/(admin)/users/page.tsx getParentStudentLinks 'parent_student_links'",
+  "web/app/actions/mobile.ts prepareSignInBoard 'classes'",
+  "web/app/actions/mobile.ts signInKioskStudent 'sessions'",
+  "web/lib/mobile-queries.ts getMobileEnrollmentData 'students'",
+  "web/lib/mobile-queries.ts getMobileEnrollmentData 'enrollments'",
+  "web/lib/mobile-queries.ts getMobileSignInEntries 'sessions'",
+  "web/lib/queries/activity.ts getAuditActors 'profiles'",
+  "web/lib/queries/analytics.ts getDailyAttendance 'sessions'",
+  "web/lib/queries/attendance.ts getTodaySessions 'sessions'",
+  "web/lib/queries/awards.ts getAwardsForPeriod 'awards'",
+  "web/lib/queries/pdpa.ts getPendingCorrections 'correction_requests'",
+  "web/lib/queries/students.ts getAllStudents 'students'",
+  "web/lib/queries/students.ts getStudentResults 'student_results'"
+]
