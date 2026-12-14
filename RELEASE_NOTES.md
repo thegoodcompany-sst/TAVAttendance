@@ -69,6 +69,8 @@
 
 ### Database and maintenance
 
+- Signed-out users can no longer call the daily roster query. Database
+  checks now flag anonymous access to functions that run as their owner.
 - The database checks the account role once per query on busy lists and
   reports. Access to each class, student and subject is still checked.
   Tutor registers check class assignments together and skip substitute
@@ -90,7 +92,7 @@
   even on unsigned iOS simulators.
 
 See [release checks](HUMANS.md#production-decisions-and-release-holds) for
-migrations 062–075 and the remaining device tests.
+migrations 062–076 and the remaining device tests.
 
 ## 1.1.3 — 2026-08-17
 

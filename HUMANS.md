@@ -120,6 +120,9 @@ website. The [card reader](#arrival-station) is a separate proposal.
     rollback can restore access.
   - **072–075** Check client access, tutor and substitute permissions, the
     dashboard and preservation of hidden notes.
+  - **Before 076**, save the grants on `check_session_not_ended()` and
+    `get_roster_for_date(date)` for rollback. Verify the attendance trigger
+    still runs and signed-out users cannot call the roster.
   - Check protected production reports and run Advisor watch for the reviewed
     commit. Rehearse a busy arrival on iPad and Android. Check the correction
     prompts, verify the marks online and practise switching to paper.

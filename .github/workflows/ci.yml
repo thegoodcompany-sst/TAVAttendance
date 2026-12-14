@@ -252,11 +252,11 @@ jobs:
         run: |
           set -o pipefail
           TAVA_DB_URL="$TAVA_LOCAL_DB_URL" scripts/drift-check.sh
-          TAVA_DB_URL="$TAVA_LOCAL_DB_URL" scripts/prod-psql.py -f scripts/prod-security-check.sql
           psql "$TAVA_LOCAL_DB_URL" -XAt -v ON_ERROR_STOP=1 -c 'SELECT key, enabled FROM feature_flags' | python3 scripts/check-flags.py
           for test_file in supabase/tests/*.sql; do
             psql "$TAVA_LOCAL_DB_URL" -v ON_ERROR_STOP=1 -f "$test_file"
           done
+          TAVA_DB_URL="$TAVA_LOCAL_DB_URL" scripts/prod-psql.py -f scripts/prod-security-check.sql
       - name: Verify concurrent attendance corrections
         run: python3 supabase/tests/sync_attendance_concurrency_test.py
       - name: Verify attendance is serialized with session closure

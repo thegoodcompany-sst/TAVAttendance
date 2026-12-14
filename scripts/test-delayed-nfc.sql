@@ -61,7 +61,7 @@ WHERE p.pronamespace = 'public'::regnamespace AND p.prokind = 'f'
       'prepare_kiosk_classes', 'prepare_kiosk_roster', 'get_web_viewer',
       'import_students_with_consent', 'check_dismissal_attendance', 'check_attendance_dismissal',
       'get_health_metrics', 'get_attendance_trends', 'get_staff_dashboard', 'bind_dismissal_actor',
-      'update_retrospective_session'
+      'update_retrospective_session', 'get_roster_for_date'
   );
 CREATE TEMP TABLE before_rehearsal AS TABLE rehearsal_functions;
 CREATE TEMP VIEW rehearsal_policies AS
@@ -74,6 +74,7 @@ WHERE table_schema = 'public' AND table_name IN ('profiles', 'student_results', 
   AND grantee = 'authenticated';
 CREATE TEMP TABLE before_grants AS TABLE rehearsal_grants;
 
+\ir ../supabase/migrations/down/076_function_privileges.sql
 \ir ../supabase/migrations/down/075_preserve_session_notes.sql
 \ir ../supabase/migrations/down/074_staff_dashboard.sql
 \ir ../supabase/migrations/down/073_tutor_read_scope.sql
@@ -102,7 +103,7 @@ COMMIT;
     \endif
 \endif
 
-\echo Testing 061 through 075 with 059 held
+\echo Testing 061 through 076 with 059 held
 \ir ../supabase/migrations/061_fail_closed_role_checks.sql
 \ir ../supabase/migrations/062_attendance_session_lock.sql
 \ir ../supabase/migrations/063_family_tuition_scope.sql
@@ -118,6 +119,7 @@ COMMIT;
 \ir ../supabase/migrations/073_tutor_read_scope.sql
 \ir ../supabase/migrations/074_staff_dashboard.sql
 \ir ../supabase/migrations/075_preserve_session_notes.sql
+\ir ../supabase/migrations/076_function_privileges.sql
 SELECT pg_temp.check_session_locks(true);
 DO $$
 BEGIN
@@ -138,6 +140,7 @@ END $$;
 \ir ../supabase/tests/attendance_trends_test.sql
 \ir ../supabase/tests/web_viewer_test.sql
 \ir ../supabase/tests/import_students_test.sql
+\ir ../supabase/tests/function_privilege_sweep_test.sql
 
 \echo Testing delayed 059 followed by 061 and 063
 BEGIN;
