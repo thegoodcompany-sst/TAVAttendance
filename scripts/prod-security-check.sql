@@ -7,6 +7,8 @@ BEGIN TRANSACTION READ ONLY;
 SET LOCAL statement_timeout = '30s';
 SET LOCAL plpgsql.check_asserts = on;
 
+\ir check-function-privileges.sql
+
 DO $$
 DECLARE
     rpc REGPROCEDURE;
