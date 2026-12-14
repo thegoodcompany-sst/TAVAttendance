@@ -1,4 +1,3 @@
-/* eslint-disable @typescript-eslint/no-explicit-any */
 /**
  * A small in-memory stand-in for the subset of supabase-js that TAVA uses:
  * PostgREST-style `.from()` queries (filters, embeds, ordering, mutations),

@@ -1,4 +1,3 @@
-/* eslint-disable @typescript-eslint/no-explicit-any */
 /**
  * Browser-side Supabase stand-in for demo mode. The demo's data lives behind
  * server actions (lib/demo/state.ts), so the browser only needs harmless
