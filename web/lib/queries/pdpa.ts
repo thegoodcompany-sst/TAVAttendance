@@ -1,4 +1,3 @@
-/* eslint-disable @typescript-eslint/no-explicit-any */
 import { createClient } from '@/lib/supabase/server'
 
 export type PolicyDocument = {
@@ -43,6 +42,14 @@ export type ConsentRecord = {
   createdAt: string
 }
 
+type ConsentRow = {
+  consent_type: string
+  status: ConsentRecord['status']
+  method: string
+  notice_version: string | null
+  created_at: string
+}
+
 /**
  * Current consent state per consent_type for a student (PDPA s13–17).
  * Reads the `current_consent` view (latest row per (student, type)).
@@ -51,14 +58,14 @@ export async function getStudentConsent(studentId: string): Promise<ConsentRecor
   const supabase = await createClient()
   const { data, error } = await supabase
     .from('current_consent')
-    .select('consent_type, status, method, notice_version, created_at')
+    .select<string, ConsentRow>('consent_type, status, method, notice_version, created_at')
     .eq('student_id', studentId)
     .order('consent_type')
 
   if (error) {
     throw new Error(`getStudentConsent: ${error.message}`)
   }
-  return (data ?? []).map((r: any) => ({
+  return (data ?? []).map(r => ({
     consentType: r.consent_type,
     status: r.status,
     method: r.method,
@@ -77,6 +84,16 @@ export type PendingCorrection = {
   createdAt: string
 }
 
+type CorrectionRow = {
+  id: string
+  student_id: string
+  field_name: string
+  current_value: string | null
+  requested_value: string | null
+  created_at: string
+  student: { full_name: string } | null
+}
+
 /**
  * Admin review queue: correction requests still awaiting a decision (PDPA s22).
  */
@@ -84,14 +101,14 @@ export async function getPendingCorrections(): Promise<PendingCorrection[]> {
   const supabase = await createClient()
   const { data, error } = await supabase
     .from('correction_requests')
-    .select('id, student_id, field_name, current_value, requested_value, created_at, student:students(full_name)')
+    .select<string, CorrectionRow>('id, student_id, field_name, current_value, requested_value, created_at, student:students(full_name)')
     .eq('status', 'pending')
     .order('created_at', { ascending: false })
 
   if (error) {
     throw new Error(`getPendingCorrections: ${error.message}`)
   }
-  return (data ?? []).map((r: any) => ({
+  return (data ?? []).map(r => ({
     id: r.id,
     studentId: r.student_id,
     studentName: r.student?.full_name ?? 'Unknown',

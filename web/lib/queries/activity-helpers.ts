@@ -1,5 +1,3 @@
-/* eslint-disable @typescript-eslint/no-explicit-any */
-
 const AUDIT_COLUMN_LABEL: Record<string, string> = {
   schedule_time: 'schedule',
   schedule_day: 'day',
@@ -35,7 +33,13 @@ export function parseAuditCursor(before: string | undefined): { beforeAt: string
   return null
 }
 
-export function auditDetail(row: any): string {
+type AuditSnapshot = Record<string, unknown> & { class_id?: string; student_id?: string }
+type AuditSnapshots = {
+  old_data?: AuditSnapshot | null
+  new_data?: AuditSnapshot | null
+}
+
+export function auditDetail(row: AuditSnapshots & { action: string }): string {
   if (row.action !== 'UPDATE') return ''
   const oldData = row.old_data ?? {}
   const newData = row.new_data ?? {}
@@ -48,11 +52,11 @@ export function auditDetail(row: any): string {
 }
 
 export function auditEntityLabel(
-  row: any,
-  classNames: Map<string, string>,
-  studentNames: Map<string, string>,
+  row: AuditSnapshots & { table_name: string; record_id: string },
+  classNames: ReadonlyMap<string | undefined, string>,
+  studentNames: ReadonlyMap<string | undefined, string>,
 ): string {
-  const snap = (row.new_data ?? row.old_data ?? {}) as Record<string, any>
+  const snap = row.new_data ?? row.old_data ?? {}
   const fallback = `${row.table_name} ${String(row.record_id).slice(0, 8)}`
   switch (row.table_name) {
     case 'students':

@@ -3,6 +3,17 @@ import { expect, test } from 'vitest'
 
 const lint = new ESLint()
 
+test('a file-wide disable cannot hide an explicit any', { timeout: 20_000 }, async () => {
+  const code = '/* eslint-disable @typescript-eslint/no-explicit-any */\nexport type Row = any'
+  const [result] = await lint.lintText(code, { filePath: 'lib/queries/items.ts' })
+  expect(result.messages).toContainEqual(expect.objectContaining({
+    severity: 2, message: expect.stringContaining('Remove the inline ESLint directive'),
+  }))
+  expect(result.messages).toContainEqual(expect.objectContaining({
+    severity: 2, ruleId: '@typescript-eslint/no-explicit-any',
+  }))
+})
+
 test.each([
   ['components/list.tsx', "db.from('items').select()"],
   ['app/roster/load.ts', "client.rpc('roster')"],

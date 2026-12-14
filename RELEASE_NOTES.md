@@ -69,6 +69,8 @@
 
 ### Database and maintenance
 
+- Web lint checks reject inline ESLint directives. Only the two demo clients
+  can use explicit `any` types.
 - The database checks the account role once per query on busy lists and
   reports. Access to each class, student and subject is still checked.
   Tutor registers check class assignments together and skip substitute
