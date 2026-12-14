@@ -49,6 +49,7 @@ export type ConsentRecord = {
  */
 export async function getStudentConsent(studentId: string): Promise<ConsentRecord[]> {
   const supabase = await createClient()
+  // bounded: One student, one row per consent type (four types in migration 011).
   const { data, error } = await supabase
     .from('current_consent')
     .select('consent_type, status, method, notice_version, created_at')

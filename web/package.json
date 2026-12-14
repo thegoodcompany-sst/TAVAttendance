@@ -7,7 +7,7 @@
     "dev": "next dev",
     "build": "next build",
     "start": "next start",
-    "lint": "eslint",
+    "lint": "node --test ../scripts/tests/check-web-reads.test.mjs && node ../scripts/check-web-reads.mjs && eslint",
     "test": "vitest run"
   },
   "dependencies": {

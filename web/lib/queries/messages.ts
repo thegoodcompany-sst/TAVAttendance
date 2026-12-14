@@ -48,6 +48,7 @@ async function fetchProfiles(supabase: Supabase, ids: string[]) {
   const profiles = new Map<string, { role: string; name: string }>()
   for (let index = 0; index < ids.length; index += PROFILE_BATCH_SIZE) {
     const batch = ids.slice(index, index + PROFILE_BATCH_SIZE)
+    // bounded: Each batch contains at most 200 profile IDs.
     const { data } = await supabase.from('profiles').select('id, role, full_name').in('id', batch)
     for (const profile of data ?? []) profiles.set(profile.id, { role: profile.role, name: profile.full_name })
   }
