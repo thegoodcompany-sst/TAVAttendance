@@ -20,6 +20,7 @@
 // Each sender degrades gracefully when its secret is absent.
 
 // deno-lint-ignore-file no-import-prefix -- Edge Functions pin JSR imports here.
+import { deliveryAccepted } from "./delivery.ts";
 import { createClient } from "jsr:@supabase/supabase-js@2.109.0";
 import { parsePayload } from "./payload.ts";
 
@@ -348,7 +349,7 @@ Deno.serve(async (req: Request) => {
             signal: AbortSignal.timeout(10_000),
           },
         );
-        if (res.ok) {
+        if (await deliveryAccepted(res)) {
           return { delivered: true };
         }
         const failure = await res.text();
@@ -395,7 +396,7 @@ Deno.serve(async (req: Request) => {
             signal: AbortSignal.timeout(10_000),
           },
         );
-        if (res.ok) {
+        if (await deliveryAccepted(res)) {
           return { delivered: true };
         }
         const failure = await res.text();

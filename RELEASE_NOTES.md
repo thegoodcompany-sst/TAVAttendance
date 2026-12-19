@@ -44,6 +44,8 @@
   dismissal fails to save, the affected students stay selected for review.
 - iOS reuses enrolment and CSV export data. Class history loads teacher names
   only for substitutes and staff selection.
+- The notification worker closes unused responses once Apple or Google
+  accepts a push notification.
 - Android keeps message and result drafts on screen when it can’t confirm a
   save. Refresh before retrying to avoid duplicates.
 - Android blocks duplicate sign-in attempts, saves credentials off the main
