@@ -59,6 +59,8 @@
 - Dashboard totals, class lists and two weeks of history now come from the
   same point in time. Weekly trends and monthly comparisons share one query.
   App health loads daily totals without downloading individual sync events.
+- A failed student JSON download leaves the student page open for another
+  attempt.
 - Analytics, exports and school reports now handle database limits on rows
   per request. Exports escape spreadsheet formulas. History keeps archived
   tuition attendance.
