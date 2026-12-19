@@ -30,6 +30,8 @@ const APNS_HOSTS = new Set([
   "https://api.push.apple.com",
   "https://api.sandbox.push.apple.com",
 ]);
+// A 307 or 308 could otherwise forward a signed assertion or push payload.
+const PROVIDER_POST = { method: "POST", redirect: "error" } as const;
 
 async function secretsMatch(
   provided: string,
@@ -137,7 +139,7 @@ async function fcmAccessToken(
   const jwt = `${header}.${claims}.${b64url(new Uint8Array(sig))}`;
 
   const res = await fetch(tokenUri, {
-    method: "POST",
+    ...PROVIDER_POST,
     headers: { "Content-Type": "application/x-www-form-urlencoded" },
     body: new URLSearchParams({
       grant_type: "urn:ietf:params:oauth:grant-type:jwt-bearer",
@@ -332,7 +334,7 @@ Deno.serve(async (req: Request) => {
         const res = await fetch(
           `${host}/3/device/${encodeURIComponent(t.token)}`,
           {
-            method: "POST",
+            ...PROVIDER_POST,
             headers: {
               authorization: `bearer ${apnsAuth}`,
               "apns-topic": topic,
@@ -372,7 +374,7 @@ Deno.serve(async (req: Request) => {
             encodeURIComponent(fcmSa.project_id)
           }/messages:send`,
           {
-            method: "POST",
+            ...PROVIDER_POST,
             headers: {
               authorization: `Bearer ${fcmAuth}`,
               "Content-Type": "application/json",

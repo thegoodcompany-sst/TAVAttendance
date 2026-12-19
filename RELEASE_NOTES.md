@@ -82,6 +82,8 @@
   fewer requests.
 - The Linux station verifies its account, renews expired sessions and streams
   tap results to the display. NFC remains on hold.
+- Parent notification requests stop if Apple or Google redirects them to
+  another address.
 - Updated web dependencies, Android build tools and iPad build checks.
   CI checks access rules, migrations, client boundaries, release inputs,
   database dependencies and simultaneous attendance edits and class closure.
