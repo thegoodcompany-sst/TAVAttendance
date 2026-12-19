@@ -13,14 +13,14 @@ export const dynamic = 'force-dynamic'
 export const maxDuration = 60
 
 export async function GET() {
-  const supabase = await createClient()
-  const { data: { user } } = await supabase.auth.getUser()
-  if (!user) return new Response('Authentication required.', { status: 401 })
-
-  const { data: isSuperadmin, error: permissionError } = await supabase.rpc('is_superadmin')
-  if (permissionError || isSuperadmin !== true) return new Response('Not authorized.', { status: 403 })
-
   try {
+    const supabase = await createClient()
+    const { data: { user }, error: authError } = await supabase.auth.getUser()
+    if (authError || !user) return new Response('Authentication required.', { status: 401 })
+
+    const { data: isSuperadmin, error: permissionError } = await supabase.rpc('is_superadmin')
+    if (permissionError || isSuperadmin !== true) return new Response('Not authorized.', { status: 403 })
+
     const [entries, studySpace] = await Promise.all([
       Promise.all(EXPORT_FILES.map(async file => [file.table, await fetchExportRows(supabase, file)])),
       fetchStudySpaceReferences(supabase),
