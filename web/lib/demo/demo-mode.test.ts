@@ -61,6 +61,7 @@ import AdminStudentPage from '@/app/(admin)/students/[id]/page'
 import MobileStudentPage from '@/app/mobile/students/[id]/page'
 import { isValidElement, type ReactNode } from 'react'
 
+const demoTime = Date.parse('2026-10-19T09:00:00+08:00')
 const fetchSpy = vi.fn(async () => {
   throw new Error('Network access is not allowed in demo mode')
 })
@@ -69,9 +70,12 @@ beforeEach(() => {
   cookieJar.clear()
   vi.clearAllMocks()
   vi.stubGlobal('fetch', fetchSpy)
+  // Keep the seed and subsequent requests on the same Singapore calendar day.
+  vi.useFakeTimers({ toFake: ['Date'], now: demoTime })
 })
 
 afterEach(() => {
+  vi.useRealTimers()
   vi.unstubAllGlobals()
 })
 
@@ -113,7 +117,7 @@ describe('demo email', () => {
 })
 
 describe('demo seed', () => {
-  const tables = buildDemoTables(Date.parse('2026-10-19T09:00:00+08:00'))
+  const tables = buildDemoTables(demoTime)
 
   it('covers every screen with invented data', () => {
     expect(tables.classes.filter(c => !c.is_study_space)).toHaveLength(4)
