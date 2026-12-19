@@ -149,6 +149,14 @@ describe('demo mode reads and writes never reach Supabase', () => {
     vi.clearAllMocks()
   })
 
+  it('can seed the last four-digit Singapore date', async () => {
+    cookieJar.set(DEMO_COOKIE, String(Date.UTC(9999, 11, 31, 16) - 1))
+    const client = await createClient()
+    const { data } = await client.from('sessions').select('id').eq('session_date', '9999-12-31')
+    expect(data?.length).toBeGreaterThan(0)
+    expectNoSupabase()
+  })
+
   it('serves dashboard, analytics, student, PDPA and mobile reads from the demo store', async () => {
     expect((await getMobileProfile())?.role).toBe('admin')
     expect(await getMobileClasses()).toHaveLength(4)
@@ -258,10 +266,15 @@ describe('non-demo sign-in', () => {
     expect(createSupabaseClient).toHaveBeenCalledTimes(1)
   })
 
-  it('ignores a malformed demo cookie', async () => {
-    cookieJar.set(DEMO_COOKIE, 'yes please')
-    await createClient()
-    expect(createServerClient).toHaveBeenCalledTimes(1)
+  it.each([
+    'yes please',
+    String(Date.UTC(9999, 11, 31, 16)),
+    '8640000000000001',
+    '9999999999999999',
+  ])('ignores a malformed demo cookie (%s)', async value => {
+    cookieJar.set(DEMO_COOKIE, value)
+    const client = await createClient()
+    expect((await client.auth.getUser()).data.user).toBeNull()
   })
 })
 
