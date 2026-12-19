@@ -53,6 +53,8 @@
 
 - Choose **Try the demo** on the sign-in page to use sample records. The
   web and iOS demos reset separately.
+- The web event endpoint releases request streams and discards unread data
+  when a batch is too large or contains invalid text.
 - The dashboard, classes, students, reports, messages and result slips now
   share navigation, loading indicators, retry and keyboard controls on desktop
   and mobile. Pages verify the user and load account details in parallel.

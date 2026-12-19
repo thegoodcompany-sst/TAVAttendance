@@ -24,20 +24,27 @@ type Batch = { owner: string; session: string; events: AppEvent[] }
 async function readBatch(request: Request): Promise<Batch | null> {
   const length = request.headers.get('content-length')
   if (length !== null && (!/^\d+$/.test(length) || Number(length) > MAX_BYTES)) return null
-  const reader = request.body?.getReader()
-  if (!reader) return null
+  const stream = request.body
+  if (!stream) return null
+  const reader = stream.getReader()
   const decoder = new TextDecoder('utf-8', { fatal: true })
   let bytes = 0
   let body = ''
-  for (;;) {
-    const { done, value } = await reader.read()
-    if (done) break
-    bytes += value.byteLength
-    if (bytes > MAX_BYTES) {
-      await reader.cancel()
-      return null
+  let complete = false
+  try {
+    for (;;) {
+      const { done, value } = await reader.read()
+      if (done) {
+        complete = true
+        break
+      }
+      bytes += value.byteLength
+      if (bytes > MAX_BYTES) return null
+      body += decoder.decode(value, { stream: true })
     }
-    body += decoder.decode(value, { stream: true })
+  } finally {
+    reader.releaseLock()
+    if (!complete) await stream.cancel()
   }
   if (length !== null && bytes !== Number(length)) return null
   const batch = JSON.parse(body + decoder.decode())

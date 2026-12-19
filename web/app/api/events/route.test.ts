@@ -26,7 +26,9 @@ beforeEach(() => {
 })
 
 it('sends only the validated web events with the verified user client', async () => {
-  expect((await POST(request())).status).toBe(204)
+  const req = request()
+  expect((await POST(req)).status).toBe(204)
+  expect(req.body?.locked).toBe(false)
   expect(verify).toHaveBeenCalledWith({ rpc })
   expect(rpc).toHaveBeenCalledExactlyOnceWith('submit_app_events', {
     p_events: [{
@@ -99,7 +101,26 @@ it('bounds the actual streamed bytes even without Content-Length', async () => {
     method: 'POST', headers: request().headers, body, duplex: 'half',
   } as RequestInit)
   expect((await POST(req)).status).toBe(400)
+  expect(body.locked).toBe(false)
   expect(client).not.toHaveBeenCalled()
+})
+
+it('discards unread chunks after a decoding failure and releases the stream', async () => {
+  const body = new ReadableStream({
+    start(controller) {
+      controller.enqueue(Uint8Array.of(0xff))
+      controller.enqueue(new TextEncoder().encode(json))
+      controller.close()
+    },
+  })
+  const req = new Request(origin + '/api/events', {
+    method: 'POST', headers: request().headers, body, duplex: 'half',
+  } as RequestInit)
+  expect((await POST(req)).status).toBe(400)
+  expect(body.locked).toBe(false)
+  const reader = body.getReader()
+  expect((await reader.read()).done).toBe(true)
+  reader.releaseLock()
 })
 
 it('does not expose RPC errors to callers', async () => {
