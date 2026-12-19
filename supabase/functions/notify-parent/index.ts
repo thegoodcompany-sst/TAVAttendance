@@ -201,7 +201,13 @@ Deno.serve(async (req: Request) => {
       return Response.json({ error: "invalid payload" }, { status: 400 });
     }
 
-    const supabase = createClient(supabaseUrl, serviceKey);
+    const supabase = createClient(supabaseUrl, serviceKey, {
+      auth: {
+        autoRefreshToken: false,
+        detectSessionInUrl: false,
+        persistSession: false,
+      },
+    });
 
     // Gate: do nothing unless the feature flag is on.
     const { data: flag } = await supabase.rpc("is_feature_enabled", {
