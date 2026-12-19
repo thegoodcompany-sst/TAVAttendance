@@ -6,6 +6,8 @@
 
 - Web registers and the sign-in board warn staff about competing edits.
   Long registers load in batches, even when staff scroll quickly.
+- The web register and sign-in board ignore a repeat activation of the same
+  save before the button becomes disabled. Other rows remain available.
 - A kiosk tap saves all the student’s classes together. Closed classes stay
   visible with sign-in disabled. Undo a dismissal before clearing a mark
   or marking a student absent.

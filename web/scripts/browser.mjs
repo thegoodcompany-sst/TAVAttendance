@@ -70,6 +70,22 @@ async function checkLongRegister(page, origin) {
   await page.getByRole('button', { name: `Show all ${total} students` }).scrollIntoViewIfNeeded()
   await rows.nth(total - 1).waitFor()
   assert.equal(await rows.count(), total)
+
+  let saves = 0
+  const countSave = request => {
+    if (request.method() === 'POST' && new URL(request.url()).pathname === '/mobile/sign-in') saves++
+  }
+  page.on('request', countSave)
+  // Activate twice before React has a chance to disable the row.
+  await list.getByRole('button', { name: /^Sign in Zoe 74,/ }).evaluate(button => {
+    button.click()
+    button.click()
+  })
+  await list.getByRole('button', { name: /^Change attendance for Zoe 74, .+, (On time|Late)$/ }).waitFor()
+  await page.getByRole('button', { name: 'Prepare today’s board', disabled: false }).waitFor()
+  page.off('request', countSave)
+  assert.equal(saves, 1)
+  assert.equal(await list.getByRole('alert').count(), 0)
 }
 
 async function checkImport(page, origin) {
