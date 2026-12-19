@@ -153,6 +153,13 @@ async function fcmAccessToken(
   return access_token as string;
 }
 
+function internalError(lookup?: "parent link" | "device token") {
+  console.error(
+    lookup ? `notify-parent: ${lookup} lookup failed` : "notify-parent failed",
+  );
+  return Response.json({ error: "internal error" }, { status: 500 });
+}
+
 Deno.serve(async (req: Request) => {
   try {
     if (req.method !== "POST") {
@@ -217,7 +224,7 @@ Deno.serve(async (req: Request) => {
       .select("parent_id")
       .eq("student_id", body.student_id)
       .limit(20);
-    if (linksError) throw new Error("parent link lookup failed");
+    if (linksError) return internalError("parent link");
     const parentIds = [...new Set((links ?? []).map((l) => l.parent_id))];
     if (parentIds.length === 0) {
       return Response.json({ sent: 0 }, { status: 200 });
@@ -236,7 +243,7 @@ Deno.serve(async (req: Request) => {
         .limit(5)
     ));
     if (tokenResults.some((result) => result.error)) {
-      throw new Error("device token lookup failed");
+      return internalError("device token");
     }
     const tokenRows = tokenResults.flatMap((result) => result.data ?? []);
 
@@ -447,8 +454,7 @@ Deno.serve(async (req: Request) => {
     }
 
     return Response.json({ sent, delivered, skipped }, { status: 200 });
-  } catch (err) {
-    console.error("notify-parent failed", err);
-    return Response.json({ error: "internal error" }, { status: 500 });
+  } catch {
+    return internalError();
   }
 });

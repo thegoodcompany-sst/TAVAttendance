@@ -85,6 +85,8 @@
 - Updated web dependencies, Android build tools and iPad build checks.
   CI checks access rules, migrations, client boundaries, release inputs,
   database dependencies and simultaneous attendance edits and class closure.
+- Parent notification failures log the failed lookup or a generic message
+  without recording unexpected exception details.
 - Browser checks cover keyboard use, import recovery and the compressed
   JavaScript size of seven routes. Queue tests exercise encrypted storage
   even on unsigned iOS simulators.
