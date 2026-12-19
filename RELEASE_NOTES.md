@@ -62,6 +62,8 @@
 - Analytics, exports and school reports now handle database limits on rows
   per request. Exports escape spreadsheet formulas. History keeps archived
   tuition attendance.
+- The export endpoint returns its usual error response when account or
+  permission checks are interrupted.
 - CSV imports require consent confirmation and save up to 100 records per
   request. Staff can edit and retry just the rejected rows.
 - Imports, student changes, invitations and result uploads skip a second
