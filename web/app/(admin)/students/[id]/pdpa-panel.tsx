@@ -12,14 +12,17 @@ import {
 import type { ConsentRecord } from '@/lib/queries/pdpa'
 
 function downloadExport(studentId: string, json: string) {
-  const url = URL.createObjectURL(new Blob([json], { type: 'application/json' }))
   const link = document.createElement('a')
-  link.href = url
-  link.download = `pdpa-export-${studentId}-${new Date().toISOString().slice(0, 10)}.json`
-  document.body.appendChild(link)
-  link.click()
-  link.remove()
-  URL.revokeObjectURL(url)
+  const url = URL.createObjectURL(new Blob([json], { type: 'application/json' }))
+  try {
+    link.href = url
+    link.download = `pdpa-export-${studentId}-${new Date().toISOString().slice(0, 10)}.json`
+    document.body.appendChild(link)
+    link.click()
+  } finally {
+    link.remove()
+    URL.revokeObjectURL(url)
+  }
 }
 
 type Removal = 'pseudonymise' | 'erase'
@@ -41,9 +44,14 @@ export function PdpaPanel({
   function handleExport() {
     setError(null)
     startTransition(async () => {
-      const { error, json } = await exportStudentData(studentId)
-      if (error || !json) setError(error ?? 'Export failed.')
-      else downloadExport(studentId, json)
+      const failure = 'Export failed.'
+      try {
+        const { error, json } = await exportStudentData(studentId)
+        if (error || !json) setError(error ?? failure)
+        else downloadExport(studentId, json)
+      } catch {
+        setError(failure)
+      }
     })
   }
 

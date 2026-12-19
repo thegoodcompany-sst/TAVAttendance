@@ -72,6 +72,23 @@ async function checkLongRegister(page, origin) {
   assert.equal(await rows.count(), total)
 }
 
+async function checkStudentExport(page, origin) {
+  const id = 'de000003-0000-4000-8000-000000000001'
+  const url = origin + '/students/' + id
+  await page.goto(url)
+  const button = page.getByRole('button', { name: 'Export student data (JSON)' })
+  await page.route(url, route => route.abort(), { times: 1 })
+  await button.click()
+  const error = page.getByRole('alert').filter({ hasText: 'Export failed.' })
+  await error.waitFor()
+  assert.ok(await button.isEnabled())
+
+  const [file] = await Promise.all([page.waitForEvent('download'), button.click()])
+  const data = JSON.parse(await readFile(await file.path(), 'utf8'))
+  assert.equal(data.student.id, id)
+  assert.equal(await error.count(), 0)
+}
+
 async function checkImport(page, origin) {
   await page.goto(origin + '/students/import')
   const requests = []
@@ -232,6 +249,7 @@ test('the built app works with a keyboard and a narrow screen using only demo da
   await button('Clear Present for Nick Chan').click()
   await button('Mark Nick Chan Present').waitFor()
 
+  await checkStudentExport(page, origin)
   await checkImport(page, origin)
   // Playwright's request routing disables the HTTP cache for these direct visits.
   for (const path of ['/', '/students', '/overview', '/analytics', '/mobile/classes', '/mobile/sign-in']) {
