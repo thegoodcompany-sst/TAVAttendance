@@ -95,27 +95,41 @@ class SecretHookTests(unittest.TestCase):
         path.write_text(content + "\n")
         self.git("add", "sample")
         path.write_text("unstaged\n")
+        self.assert_hook(blocked)
+
+    def assert_hook(self, blocked):
         result = subprocess.run([ROOT / ".githooks/pre-commit"], env=self.env, cwd=self.repo,
                                 capture_output=True, text=True)
         self.assertNotIn(MARKER, result.stdout + result.stderr)
         self.assertEqual(result.returncode, 1 if blocked else 0, result.stderr)
 
-    def test_binary_signing_inputs_are_blocked_without_printing_paths(self):
+    def test_private_files_are_blocked_without_printing_paths(self):
         for filename in [
             f"signing/{MARKER}.P12", "AuthKey_example.p8", "release.keystore",
             "Android/app/google-services.json", "Android/app/core/SupabaseConfig.kt",
             "web/.env.local", "web/.env.production.local", "station/.env", ".env",
+            ".env.production", "web/.env.development", "nested/.env.test",
+            ".dev.vars", "web/.dev.vars", "nested/.DEV.VARS.preview",
+            f"space and\nnewline/{MARKER}/.dev.vars.staging",
         ]:
             with self.subTest(filename=filename):
                 path = self.repo / filename
                 path.parent.mkdir(parents=True, exist_ok=True)
                 path.write_bytes(b"\0\0\xff\0")
                 self.git("add", "-f", filename)
-                result = subprocess.run([ROOT / ".githooks/pre-commit"], env=self.env, cwd=self.repo,
-                                        capture_output=True, text=True)
-                self.assertNotIn(MARKER, result.stdout + result.stderr)
-                self.assertEqual(result.returncode, 1)
+                self.assert_hook(True)
                 self.git("rm", "--cached", "-q", filename)
+
+    def test_environment_examples_can_be_staged(self):
+        for filename in [
+            ".env.example", "web/.env.local.example", "nested/.env.sample",
+            ".dev.vars.example", "web/.dev.vars.staging.example", ".dev.vars.template",
+        ]:
+            path = self.repo / filename
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.touch()
+            self.git("add", "-f", filename)
+        self.assert_hook(False)
 
     def test_staged_credentials_are_blocked_even_in_column_one(self):
         for text in [f"{ANON}={MARKER}", f"{SERVICE} = {MARKER}",
