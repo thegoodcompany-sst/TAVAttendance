@@ -45,6 +45,18 @@ it('resolves names beyond the first page and omits private audit snapshots', asy
   }])
 })
 
+it('ignores impossible activity dates but applies valid leap-day and offset cursors', async () => {
+  createClient.mockResolvedValue(client)
+  const before = (date: string) => getAuditLog({
+    before: `${date}T00:15:00.123456+08:00|aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee`,
+  })
+  for (const day of ['2026-02-29', '2024-02-30', '2026-04-31']) {
+    expect((await before(day)).map(row => row.id)).toEqual(['entry'])
+  }
+  expect(await before('2024-02-29')).toEqual([])
+  expect(await before('2026-04-30')).toEqual([])
+})
+
 it.each([
   ['profiles', getTeamMembers],
   ['parent_student_links', getParentStudentLinks],

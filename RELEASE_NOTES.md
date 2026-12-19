@@ -88,6 +88,8 @@
 - Browser checks cover keyboard use, import recovery and the compressed
   JavaScript size of seven routes. Queue tests exercise encrypted storage
   even on unsigned iOS simulators.
+- Activity pagination ignores impossible calendar dates in links to earlier
+  changes.
 
 See [release checks](HUMANS.md#production-decisions-and-release-holds) for
 migrations 062–075 and the remaining device tests.
