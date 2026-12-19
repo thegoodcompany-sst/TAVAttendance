@@ -21,9 +21,8 @@
 
 // deno-lint-ignore-file no-import-prefix -- Edge Functions pin JSR imports here.
 import { createClient } from "jsr:@supabase/supabase-js@2.109.0";
-import { parsePayload } from "./payload.ts";
+import { parsePayload, readPayloadText } from "./payload.ts";
 
-const MAX_REQUEST_BYTES = 4 * 1024;
 const MAX_SECRET_LENGTH = 512;
 const GOOGLE_TOKEN_URI = "https://oauth2.googleapis.com/token";
 const APNS_HOSTS = new Set([
@@ -187,13 +186,8 @@ Deno.serve(async (req: Request) => {
       return Response.json({ error: "forbidden" }, { status: 403 });
     }
 
-    const contentLength = Number(req.headers.get("content-length") ?? "0");
-    if (Number.isFinite(contentLength) && contentLength > MAX_REQUEST_BYTES) {
-      return Response.json({ error: "payload too large" }, { status: 413 });
-    }
-
-    const rawBody = await req.text();
-    if (new TextEncoder().encode(rawBody).byteLength > MAX_REQUEST_BYTES) {
+    const rawBody = await readPayloadText(req);
+    if (rawBody === null) {
       return Response.json({ error: "payload too large" }, { status: 413 });
     }
     const body = parsePayload(rawBody);
