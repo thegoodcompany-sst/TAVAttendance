@@ -92,6 +92,14 @@
 See [release checks](HUMANS.md#production-decisions-and-release-holds) for
 migrations 062–075 and the remaining device tests.
 
+- Database grants: migration 076 revokes `TRUNCATE`, `REFERENCES` and
+  `TRIGGER` from `anon` and `authenticated` on every public table and view, and
+  removes them from the default privileges for future tables. RLS never applies
+  to `TRUNCATE`, so the old Supabase default ACL let either client role wipe a
+  whole table past every policy and trigger (review finding SEC-1). The
+  production security check now asserts this globally instead of for
+  `correction_requests` only.
+
 ## 1.1.3 — 2026-08-17
 
 - Uploaded Android build 6 to Firebase App Distribution and iOS build 8 to
