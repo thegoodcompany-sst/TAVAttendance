@@ -56,6 +56,8 @@
 - The dashboard, classes, students, reports, messages and result slips now
   share navigation, loading indicators, retry and keyboard controls on desktop
   and mobile. Pages verify the user and load account details in parallel.
+- If a session check fails unexpectedly, sign-in and public pages stay
+  available. Protected pages still require a verified session.
 - Dashboard totals, class lists and two weeks of history now come from the
   same point in time. Weekly trends and monthly comparisons share one query.
   App health loads daily totals without downloading individual sync events.

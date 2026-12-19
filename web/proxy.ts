@@ -43,14 +43,20 @@ export async function proxy(request: NextRequest) {
   if (pathname === '/login') {
     // A revoked token can still have valid claims. Check the user once to
     // avoid bouncing between login and the protected layout.
-    const { data, error } = await supabase.auth.getUser()
-    return !error && data.user ? redirect('/') : supabaseResponse
+    const result = await supabase.auth.getUser().catch(() => null)
+    return result?.data?.user && !result.error ? redirect('/') : supabaseResponse
   }
 
-  const { data, error } = await supabase.auth.getClaims()
   const publicPath = pathname === '/set-password' || pathname === '/privacy' || pathname.startsWith('/auth/')
-  if ((error || !data?.claims) && !publicPath) return redirect('/login')
-  return supabaseResponse
+  const verification = supabase.auth.getClaims()
+  if (publicPath) {
+    // Forward any cookie updates even if the refresh fails.
+    await verification.catch(() => null)
+    return supabaseResponse
+  }
+
+  const { data, error } = await verification
+  return error || !data?.claims ? redirect('/login') : supabaseResponse
 }
 
 export const config = {

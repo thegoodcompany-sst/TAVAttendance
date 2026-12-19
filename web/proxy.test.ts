@@ -64,6 +64,19 @@ it.each(['/auth/confirm', '/set-password', '/privacy'])('allows public %s withou
   expect((await proxy(request(path))).headers.get('location')).toBeNull()
 })
 
+it.each(['/login', '/auth/confirm', '/set-password', '/privacy'])('keeps %s reachable if verification rejects', async path => {
+  const interrupted = async () => {
+    setCookies([{ name: 'expired', value: '', options: { path: '/', maxAge: 0 } }])
+    throw new Error('refresh interrupted')
+  }
+  auth.getUser.mockImplementation(interrupted)
+  auth.getClaims.mockImplementation(interrupted)
+  const response = await proxy(request(path))
+  expect(response.status).toBe(200)
+  expect(response.headers.get('location')).toBeNull()
+  expect(response.cookies.get('expired')).toMatchObject({ value: '', maxAge: 0 })
+})
+
 it('keeps demo requests isolated from authentication', async () => {
   for (const path of ['/login', '/mobile/classes']) {
     const req = request(path)
