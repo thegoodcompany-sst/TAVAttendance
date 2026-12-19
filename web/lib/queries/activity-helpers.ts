@@ -15,18 +15,21 @@ const AUDIT_COLUMN_LABEL: Record<string, string> = {
 
 /** Validates audit pagination cursor (`changed_at|uuid`). Returns null when rejected. */
 export function parseAuditCursor(before: string | undefined): { beforeAt: string; beforeId: string } | null {
-  if (!before) return null
+  if (typeof before !== 'string') return null
   const separator = before.lastIndexOf('|')
+  if (separator <= 0) return null
   const beforeAt = before.slice(0, separator)
   const beforeId = before.slice(separator + 1)
+  // Date.parse rolls some invalid days into the next month. Check the date
+  // separately so a timezone offset cannot shift it across midnight.
+  const day = beforeAt.slice(0, 10)
+  const midnight = new Date(day)
   const isoOk =
-    /^\d{4}-\d{2}-\d{2}T[\d:.+-Z]+$/.test(beforeAt) &&
-    !beforeAt.includes(',') &&
-    !beforeAt.includes('(') &&
-    !beforeAt.includes(')') &&
+    /^\d{4}-\d{2}-\d{2}T[\d:.+Z-]+$/.test(beforeAt) &&
+    Number.isFinite(midnight.getTime()) &&
+    midnight.toISOString().slice(0, 10) === day &&
     !Number.isNaN(Date.parse(beforeAt))
   if (
-    separator > 0 &&
     isoOk &&
     /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(beforeId)
   ) {
