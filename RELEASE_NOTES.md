@@ -66,6 +66,7 @@
   request. Staff can edit and retry just the rejected rows.
 - Imports, student changes, invitations and result uploads skip a second
   page load. Result uploads can recover after an interrupted save.
+- Showing or hiding a password while typing keeps the cursor in the field.
 
 ### Database and maintenance
 
