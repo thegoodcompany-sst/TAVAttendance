@@ -77,6 +77,8 @@
   Only admins can record dismissals. Retrying a dismissal keeps the original
   time and staff member. Dismissal notices, acknowledgements and family
   disclosures omit Study Space.
+- The parent notification worker no longer starts an account refresh timer
+  for each request.
 - Storage cleanup checks that abandoned uploads are gone before removing
   tracking records. Stalled folders can be retried. Empty folders need
   fewer requests.
