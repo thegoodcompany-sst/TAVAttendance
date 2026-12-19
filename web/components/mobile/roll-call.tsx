@@ -17,9 +17,12 @@ function failureMessage(message: string) {
 export function useRegisterActions() {
   const [feedback, setFeedback] = useState<Record<string, Feedback>>({})
   const [busy, startTransition] = useTransition()
+  const pendingKeys = useRef(new Set<string>())
 
   function run(key: string, saving: string, action: Action, onSuccess?: () => void) {
-    if (feedback[key]?.saving) return
+    // Another activation can arrive before React disables this row.
+    if (feedback[key]?.saving || pendingKeys.current.has(key)) return
+    pendingKeys.current.add(key)
     setFeedback(current => ({ ...current, [key]: { saving } }))
     startTransition(async () => {
       let error: string | undefined
@@ -28,6 +31,8 @@ export function useRegisterActions() {
         if (result.error) error = failureMessage(result.error)
       } catch {
         error = 'Connection interrupted. Record attendance on paper and check the register once online.'
+      } finally {
+        pendingKeys.current.delete(key)
       }
       // Each action revalidates the register. Drop the pending label alongside
       // the new server rows, without guessing a timestamp or an arrival status.
