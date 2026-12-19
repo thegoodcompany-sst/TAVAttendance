@@ -51,6 +51,7 @@
 
 ### Website and reports
 
+- The website ignores invalid demo dates that prevented sign-in from loading.
 - Choose **Try the demo** on the sign-in page to use sample records. The
   web and iOS demos reset separately.
 - The dashboard, classes, students, reports, messages and result slips now

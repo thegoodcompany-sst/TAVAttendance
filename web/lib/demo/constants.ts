@@ -21,11 +21,14 @@ export function isDemoEmail(email: string | null | undefined): boolean {
   return (email ?? '').trim().toLowerCase() === DEMO_EMAIL
 }
 
+// Demo sessions are seeded from four-digit Singapore dates (YYYY-MM-DD).
+const MAX_DEMO_START = Date.parse('9999-12-31T23:59:59.999+08:00')
+
 /** Parses the demo cookie value; null when absent or malformed. */
 export function parseDemoStart(value: string | null | undefined): number | null {
   if (!value || !/^\d{10,16}$/.test(value)) return null
   const n = Number(value)
-  return Number.isFinite(n) && n > 0 ? n : null
+  return n > 0 && n <= MAX_DEMO_START ? n : null
 }
 
 /** Flags turned on in the demo so every screen has something to show. */
