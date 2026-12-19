@@ -80,6 +80,8 @@
 - Storage cleanup checks that abandoned uploads are gone before removing
   tracking records. Stalled folders can be retried. Empty folders need
   fewer requests.
+- The parent notification function stops reading requests as soon as they
+  exceed its 4 KiB limit, even without a declared length.
 - The Linux station verifies its account, renews expired sessions and streams
   tap results to the display. NFC remains on hold.
 - Updated web dependencies, Android build tools and iPad build checks.
