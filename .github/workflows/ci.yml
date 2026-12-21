@@ -95,6 +95,8 @@ jobs:
         with:
           bun-version: 1.3.14
       - run: bun install --frozen-lockfile
+      - run: bun run check:lock-overrides
+      - run: bun test scripts/check-lock-overrides.test.ts
       - run: bun audit --audit-level=high
       - run: bun run test
       - run: bun run lint
