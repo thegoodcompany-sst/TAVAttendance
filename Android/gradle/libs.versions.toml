@@ -18,7 +18,7 @@ camerax = "1.7.0"
 biometric = "1.4.0"
 mlkitBarcode = "17.3.0"
 googleServices = "4.6.0"
-firebaseBom = "34.19.0"
+firebaseBom = "35.3.0"
 guava = "33.7.2-android"
 
 [libraries]
