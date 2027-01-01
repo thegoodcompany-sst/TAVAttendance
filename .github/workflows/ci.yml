@@ -190,6 +190,18 @@ jobs:
           persist-credentials: false
       - name: Write build-time placeholders
         run: cp Config.xcconfig.example Config.xcconfig
+      - name: Verify the regenerated OpenTelemetry requirement on macOS
+        run: |
+          cp -R . "$RUNNER_TEMP/ios-spec"
+          cd "$RUNNER_TEMP/ios-spec"
+          curl -fsSL --retry 2 https://github.com/yonaskolb/XcodeGen/releases/download/2.49.1/xcodegen.artifactbundle.zip -o generator.zip
+          echo "ff0f326038509375ba0406181d6c3c395250c0a451e0a4cf4e7f918a6ee27529  generator.zip" | shasum -a 256 -c -
+          unzip -q generator.zip
+          project=TAVAttendance.xcodeproj/project.pbxproj
+          grep -A4 'repositoryURL = .*opentelemetry-swift-core' "$project" > committed.txt
+          xcodegen.artifactbundle/xcodegen-2.49.1-macosx/bin/xcodegen generate
+          grep -A4 'repositoryURL = .*opentelemetry-swift-core' "$project" > generated.txt
+          diff -u committed.txt generated.txt
       - name: Run unit tests and exercise sign-in and the demo kiosk
         run: |
           simulator_id="$(
