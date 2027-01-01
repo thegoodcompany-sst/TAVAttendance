@@ -15,7 +15,7 @@ fileTypes:
 packages:
   OpenTelemetry:
     url: https://github.com/open-telemetry/opentelemetry-swift-core.git
-    from: "2.6.0"
+    from: "2.6.1"
   Supabase:
     url: https://github.com/supabase/supabase-swift
     from: "2.55.2"

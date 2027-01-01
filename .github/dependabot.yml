@@ -115,3 +115,6 @@ updates:
       # builds use Xcode 16.4 / Swift 6.1. Bump intentionally with the toolchain.
       - dependency-name: "github.com/apple/swift-crypto"
         update-types: ["version-update:semver-major"]
+      # Remove when CI and release builds use Swift 6.2 or newer.
+      - dependency-name: "github.com/apple/swift-asn1"
+        versions: [">= 1.8.0"]

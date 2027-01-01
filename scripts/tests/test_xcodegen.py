@@ -21,7 +21,7 @@ class XcodeGenTests(unittest.TestCase):
     def test_dependabot_updates_must_reach_the_spec(self):
         spec = deepcopy(self.spec)
         spec["packages"]["Supabase"]["from"] = "2.53.0"
-        spec["packages"]["OpenTelemetry"]["from"] = "2.5.0"
+        spec["packages"]["OpenTelemetry"]["from"] = "2.6.0"
         self.assertCountEqual(list(differences(spec, self.project)), [
             "Supabase package URL or minimum version",
             "OpenTelemetry package URL or minimum version",
